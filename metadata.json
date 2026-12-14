@@ -1,0 +1,6 @@
+{
+  "name": "Abyssinia Keyboard",
+  "description": "Official download and product website for Abyssinia Keyboard (አቢሲኒያ ኪይቦርድ), a fast, native Android Amharic keyboard with phonetic typing, themes, voice input, and Ethiopian cultural stickers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

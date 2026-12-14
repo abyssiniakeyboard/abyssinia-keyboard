@@ -1,0 +1,127 @@
+{
+  "entities": {
+    "SiteRelease": {
+      "title": "SiteRelease",
+      "description": "APK download link, version label, optional file size, optional minimum Android requirement, and active toggle stored at site/release.",
+      "type": "object",
+      "properties": {
+        "apkUrl": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "sizeMB": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "minAndroid": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "downloadsEnabled": {
+          "type": "boolean"
+        }
+      },
+      "required": ["apkUrl", "version", "sizeMB", "minAndroid", "downloadsEnabled"]
+    },
+    "SiteContent": {
+      "title": "SiteContent",
+      "description": "Editable copy for hero, install band, feature cards, about/contact, and privacy policy stored at site/content.",
+      "type": "object",
+      "properties": {
+        "heroHeadline": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "heroText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "installHeadline": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "installText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "featuresList": {
+          "type": "array",
+          "description": "Ordered list (max 12) of feature card objects with id, glyph, title, text, accent, and visible."
+        },
+        "aboutText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000
+        },
+        "contactEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 150,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "privacyText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 15000
+        }
+      },
+      "required": [
+        "heroHeadline",
+        "heroText",
+        "installHeadline",
+        "installText",
+        "featuresList",
+        "aboutText",
+        "contactEmail",
+        "privacyText"
+      ]
+    },
+    "SiteShots": {
+      "title": "SiteShots",
+      "description": "Uploaded screenshots, hero preview image, and customizable keyboard theme cards stored at site/shots.",
+      "type": "object",
+      "properties": {
+        "images": {
+          "type": "array"
+        },
+        "themes": {
+          "type": "array"
+        },
+        "heroImage": {
+          "type": "string",
+          "maxLength": 250000
+        }
+      },
+      "required": ["images", "themes", "heroImage"]
+    },
+    "DownloadStats": {
+      "title": "DownloadStats",
+      "description": "APK download counter stored at stats/downloads.",
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer"
+        }
+      },
+      "required": ["count"]
+    }
+  },
+  "firestore": {
+    "/site/{docId}": {
+      "schema": { "$ref": "#/entities/SiteContent" },
+      "description": "Publicly readable configuration documents: release, content, and shots."
+    },
+    "/stats/{statsId}": {
+      "schema": { "$ref": "#/entities/DownloadStats" },
+      "description": "Download counter document ('downloads') allowing +1 public increments and admin-only reads."
+    }
+  }
+}

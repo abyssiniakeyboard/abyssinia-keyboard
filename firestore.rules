@@ -1,0 +1,160 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'abyssiniakeyboard@gmail.com'
+        || request.auth.token.email == 'natanimplus@gmail.com'
+      );
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 3
+        && email.size() <= 150
+        && email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isValidRelease(data) {
+      return data.keys().hasAll(['apkUrl', 'version', 'sizeMB', 'minAndroid', 'downloadsEnabled'])
+        && data.keys().hasOnly(['apkUrl', 'version', 'sizeMB', 'minAndroid', 'downloadsEnabled'])
+        && data.apkUrl is string
+        && data.apkUrl.size() <= 600
+        && (data.apkUrl == '' || data.apkUrl.matches('^https?://.+'))
+        && data.version is string && data.version.size() <= 40
+        && data.sizeMB is string && data.sizeMB.size() <= 40
+        && data.minAndroid is string && data.minAndroid.size() <= 40
+        && data.downloadsEnabled is bool;
+    }
+
+    function isValidFeatureEntry(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'glyph', 'title', 'text', 'accent', 'visible'])
+        && item.keys().hasOnly(['id', 'glyph', 'title', 'text', 'accent', 'visible'])
+        && item.id is string && item.id.size() >= 1 && item.id.size() <= 64
+        && item.glyph is string && item.glyph.size() >= 1 && item.glyph.size() <= 16
+        && item.title is string && item.title.size() >= 1 && item.title.size() <= 120
+        && item.text is string && item.text.size() <= 400
+        && item.accent in ['green', 'gold', 'red']
+        && item.visible is bool;
+    }
+
+    function hasValidContentKeys(data) {
+      return data.keys().hasAll([
+        'heroHeadline', 'heroText', 'installHeadline', 'installText',
+        'featuresList', 'aboutText', 'contactEmail', 'privacyText'
+      ]) && data.keys().hasOnly([
+        'heroHeadline', 'heroText', 'installHeadline', 'installText',
+        'featuresList', 'aboutText', 'contactEmail', 'privacyText'
+      ]);
+    }
+
+    function isValidContent(data) {
+      return hasValidContentKeys(data)
+        && data.heroHeadline is string && data.heroHeadline.size() >= 1 && data.heroHeadline.size() <= 180
+        && data.heroText is string && data.heroText.size() >= 1 && data.heroText.size() <= 600
+        && data.installHeadline is string && data.installHeadline.size() >= 1 && data.installHeadline.size() <= 180
+        && data.installText is string && data.installText.size() >= 1 && data.installText.size() <= 500
+        && data.featuresList is list && data.featuresList.size() <= 12
+        && (data.featuresList.size() == 0 || isValidFeatureEntry(data.featuresList[0]))
+        && data.aboutText is string && data.aboutText.size() >= 1 && data.aboutText.size() <= 5000
+        && isValidEmail(data.contactEmail)
+        && data.privacyText is string && data.privacyText.size() >= 1 && data.privacyText.size() <= 15000;
+    }
+
+    function isValidThemeEntry(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'name', 'sampleText', 'bgColor', 'keyBgColor', 'keyTextColor', 'accentColor', 'previewImage'])
+        && item.keys().hasOnly(['id', 'name', 'sampleText', 'bgColor', 'keyBgColor', 'keyTextColor', 'accentColor', 'previewImage'])
+        && item.id is string && item.id.size() >= 1 && item.id.size() <= 64
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 60
+        && item.sampleText is string && item.sampleText.size() <= 120
+        && item.bgColor is string && item.bgColor.size() <= 20
+        && item.keyBgColor is string && item.keyBgColor.size() <= 20
+        && item.keyTextColor is string && item.keyTextColor.size() <= 20
+        && item.accentColor is string && item.accentColor.size() <= 20
+        && item.previewImage is string && item.previewImage.size() <= 250000;
+    }
+
+    function isValidShots(data) {
+      return data.keys().hasAll(['images', 'themes', 'heroImage'])
+        && data.keys().hasOnly(['images', 'themes', 'heroImage'])
+        && data.images is list && data.images.size() <= 8
+        && (data.images.size() == 0 || (data.images[0] is string && data.images[0].size() <= 250000 && data.images[0].matches('^(data:image/(jpeg|png|webp);base64,|https?://).+')))
+        && data.themes is list && data.themes.size() <= 8
+        && (data.themes.size() == 0 || isValidThemeEntry(data.themes[0]))
+        && data.heroImage is string && data.heroImage.size() <= 250000
+        && (data.heroImage == '' || data.heroImage.matches('^(data:image/(jpeg|png|webp);base64,|https?://).+'));
+    }
+
+    function isValidSiteDoc(docId, data) {
+      return (docId == 'release' && isValidRelease(data))
+        || (docId == 'content' && isValidContent(data))
+        || (docId == 'shots' && isValidShots(data));
+    }
+
+    function isValidStats(data) {
+      return data.keys().hasAll(['count'])
+        && data.keys().hasOnly(['count'])
+        && data.count is int
+        && data.count >= 0;
+    }
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Publicly readable site docs; admin-only writes
+    match /site/{docId} {
+      allow get: if isValidId(docId) && docId in ['release', 'content', 'shots'];
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(docId) && docId in ['release', 'content', 'shots'] && isValidSiteDoc(docId, incoming());
+      allow update: if isAdmin() && isValidId(docId) && docId in ['release', 'content', 'shots'] && isValidSiteDoc(docId, incoming());
+      allow delete: if false;
+    }
+
+    // Download counter: public +1 increments only, admin-only reads
+    match /stats/{statsId} {
+      allow get: if isAdmin() && isValidId(statsId) && statsId == 'downloads';
+      allow list: if false;
+      allow create: if isValidId(statsId)
+        && statsId == 'downloads'
+        && isValidStats(incoming())
+        && (incoming().count == 1 || isAdmin());
+      allow update: if isValidId(statsId)
+        && statsId == 'downloads'
+        && isValidStats(incoming())
+        && (
+          isAdmin()
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['count'])
+            && incoming().count == existing().count + 1
+          )
+        );
+      allow delete: if false;
+    }
+  }
+}
