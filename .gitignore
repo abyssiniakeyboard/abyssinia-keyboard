@@ -6,3 +6,12 @@ coverage/
 *.log
 .env*
 !.env.example
+*.pem
+*.key
+*serviceAccount*.json
+*service-account*.json
+*-firebase-adminsdk-*.json
+.netlify/
+.firebase/
+firebase-debug.log*
+firestore-debug.log*

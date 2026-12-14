@@ -31,45 +31,17 @@ const db = FIREBASE_CONFIG.firestoreDatabaseId
   : getFirestore(app);
 
 const LOCAL_CACHE_KEY = 'abyssinia_site_cache_v1';
+const GENERIC_ACCESS_DENIED_MSG = 'Access denied. This account is not authorized.';
 
-const OperationType = {
-  CREATE: 'create',
-  UPDATE: 'update',
-  DELETE: 'delete',
-  LIST: 'list',
-  GET: 'get',
-  WRITE: 'write',
-};
-
-function handleFirestoreError(error, operationType, path) {
-  const errInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid ?? null,
-      email: auth.currentUser?.email ?? null,
-      emailVerified: auth.currentUser?.emailVerified ?? null,
-      isAnonymous: auth.currentUser?.isAnonymous ?? null,
-      tenantId: auth.currentUser?.tenantId ?? null,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
-    operationType,
-    path,
-  };
-  console.error('Firestore Error:', JSON.stringify(errInfo));
-  return new Error(errInfo.error);
+function handleFirestoreError(error) {
+  return new Error(error instanceof Error ? error.message : 'Request could not be completed.');
 }
 
 async function testConnection() {
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
+    await getDocFromServer(doc(db, 'site', 'release'));
+  } catch {
+    // Silent connectivity check; cached defaults keep public view usable offline
   }
 }
 void testConnection();
@@ -77,6 +49,41 @@ void testConnection();
 function isAuthorizedEmail(email) {
   if (!email) return false;
   return AUTHORIZED_ADMIN_EMAILS.includes(String(email).trim().toLowerCase());
+}
+
+function isVerifiedAdminSession(user = state.user) {
+  return Boolean(user && user.emailVerified && isAuthorizedEmail(user.email));
+}
+
+function sanitizeHttpsUrl(raw, maxLen = 600) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed.length > maxLen || /\s/.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return '';
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
+function sanitizeHexColor(raw, fallback) {
+  const trimmed = String(raw || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed : fallback;
+}
+
+function sanitizeEmail(raw, fallback = AUTHORIZED_ADMIN_EMAILS[0]) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed.length > 150) return fallback;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed) ? trimmed : fallback;
+}
+
+function sanitizeId(raw, fallback) {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 64);
+  return cleaned || fallback;
 }
 
 const DEFAULT_RELEASE = {
@@ -92,39 +99,39 @@ const DEFAULT_FEATURES = [
     id: 'phonetic',
     glyph: 'ሀ',
     title: 'Phonetic Ethiopic typing',
-    text: 'Type "selam" to get ሰላም, with support for all seven vowel orders.',
+    text: 'Type "selam" to get ሰላም across all seven vowel orders.',
     accent: 'gold',
     visible: true,
   },
   {
     id: 'themes',
     glyph: 'ቀ',
-    title: 'Many keyboard themes',
-    text: 'Pick from light, dark, and colorful keyboard themes that suit your screen.',
+    title: 'Keyboard themes',
+    text: 'Switch between dark, light, and colorful keyboard themes.',
     accent: 'gold',
     visible: true,
   },
   {
     id: 'suggestions',
     glyph: 'ቃ',
-    title: 'Word suggestions and auto-correct',
-    text: 'Get helpful word suggestions and automatic spelling fixes as you type.',
+    title: 'Word suggestions & auto-correct',
+    text: 'Smart predictions and spelling fixes as you type.',
     accent: 'red',
     visible: true,
   },
   {
     id: 'voice',
     glyph: 'ድ',
-    title: 'Voice typing',
-    text: 'Speak in Amharic to turn your voice into text when your hands are busy.',
+    title: 'Amharic voice typing',
+    text: 'Speak naturally to turn voice into Amharic text.',
     accent: 'green',
     visible: true,
   },
   {
     id: 'stickers',
     glyph: 'ስ',
-    title: 'Sticker sending',
-    text: 'Send stickers right from the keyboard inside your favorite chat apps.',
+    title: 'Built-in stickers',
+    text: 'Send stickers straight from your keyboard in chat apps.',
     accent: 'gold',
     visible: true,
   },
@@ -174,12 +181,12 @@ const DEFAULT_THEMES = [
 ];
 
 const DEFAULT_CONTENT = {
-  heroHeadline: 'Type Amharic naturally on your Android phone',
+  heroHeadline: 'Amharic phonetic keyboard for Android',
   heroText:
-    'Abyssinia Keyboard brings phonetic Ethiopic typing, custom themes, word suggestions, voice typing, and stickers straight to your Android device.',
-  installHeadline: 'Install Abyssinia Keyboard on your Android phone',
+    'Type naturally with phonetic Ethiopic letters, custom themes, smart suggestions, voice typing, and stickers.',
+  installHeadline: 'Ready to type in Amharic?',
   installText:
-    'Open the APK, allow install from this source if Android asks, then enable Abyssinia Keyboard in Settings.',
+    'Open the downloaded APK, allow install if Android prompts, then enable Abyssinia Keyboard in Settings.',
   featuresList: DEFAULT_FEATURES.map((f) => ({ ...f })),
   aboutText: [
     '# About Abyssinia Keyboard',
@@ -220,11 +227,106 @@ const DEFAULT_SHOTS = {
   heroImage: '',
 };
 
+function sanitizeRelease(raw) {
+  return {
+    apkUrl: sanitizeHttpsUrl(raw?.apkUrl),
+    version: String(raw?.version || '').trim().slice(0, 40),
+    sizeMB: String(raw?.sizeMB || '').trim().slice(0, 40),
+    minAndroid: String(raw?.minAndroid || '').trim().slice(0, 40),
+    downloadsEnabled: raw?.downloadsEnabled !== false,
+  };
+}
+
+function normalizeFeatures(rawContent) {
+  if (Array.isArray(rawContent?.featuresList)) {
+    return rawContent.featuresList.slice(0, 12).map((f, idx) => ({
+      id: sanitizeId(f?.id, `feat-${idx + 1}`),
+      glyph: String(f?.glyph || 'ሀ').trim().slice(0, 16) || 'ሀ',
+      title: String(f?.title || 'Feature').trim().slice(0, 120) || 'Feature',
+      text: String(f?.text || '').trim().slice(0, 400),
+      accent: ['green', 'gold', 'red'].includes(f?.accent) ? f.accent : 'green',
+      visible: f?.visible !== false,
+    }));
+  }
+  if (typeof rawContent?.features === 'string' && rawContent.features.trim()) {
+    return rawContent.features
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 12)
+      .map((line, idx) => {
+        const [glyph, title, text] = line.split('|').map((s) => s.trim());
+        return {
+          id: `feat-${idx + 1}`,
+          glyph: (glyph || 'ሀ').slice(0, 16),
+          title: (title || 'Feature').slice(0, 120),
+          text: (text || '').slice(0, 400),
+          accent: ['green', 'gold', 'red'][idx % 3],
+          visible: true,
+        };
+      });
+  }
+  return DEFAULT_FEATURES.map((f) => ({ ...f }));
+}
+
+function sanitizeContent(raw) {
+  return {
+    heroHeadline:
+      String(raw?.heroHeadline || DEFAULT_CONTENT.heroHeadline).trim().slice(0, 180) ||
+      DEFAULT_CONTENT.heroHeadline,
+    heroText:
+      String(raw?.heroText || DEFAULT_CONTENT.heroText).trim().slice(0, 600) ||
+      DEFAULT_CONTENT.heroText,
+    installHeadline:
+      String(raw?.installHeadline || DEFAULT_CONTENT.installHeadline).trim().slice(0, 180) ||
+      DEFAULT_CONTENT.installHeadline,
+    installText:
+      String(raw?.installText || DEFAULT_CONTENT.installText).trim().slice(0, 500) ||
+      DEFAULT_CONTENT.installText,
+    featuresList: normalizeFeatures(raw || DEFAULT_CONTENT),
+    aboutText:
+      String(raw?.aboutText || DEFAULT_CONTENT.aboutText).trim().slice(0, 5000) ||
+      DEFAULT_CONTENT.aboutText,
+    contactEmail: sanitizeEmail(raw?.contactEmail, DEFAULT_CONTENT.contactEmail),
+    privacyText:
+      String(raw?.privacyText || DEFAULT_CONTENT.privacyText).trim().slice(0, 15000) ||
+      DEFAULT_CONTENT.privacyText,
+  };
+}
+
+function normalizeThemes(rawThemes) {
+  if (Array.isArray(rawThemes) && rawThemes.length > 0) {
+    return rawThemes.slice(0, 8).map((t, idx) => ({
+      id: sanitizeId(t?.id, `theme-${idx + 1}`),
+      name: String(t?.name || `Theme ${idx + 1}`).trim().slice(0, 60) || `Theme ${idx + 1}`,
+      sampleText: String(t?.sampleText || 'ሰላም').trim().slice(0, 120),
+      bgColor: sanitizeHexColor(t?.bgColor, '#EBF0E8'),
+      keyBgColor: sanitizeHexColor(t?.keyBgColor, '#12583F'),
+      keyTextColor: sanitizeHexColor(t?.keyTextColor, '#FFFFFF'),
+      accentColor: sanitizeHexColor(t?.accentColor, '#F2B308'),
+      previewImage: sanitizeHttpsUrl(t?.previewImage),
+    }));
+  }
+  return DEFAULT_THEMES.map((t) => ({ ...t }));
+}
+
+function sanitizeShots(raw) {
+  const images = Array.isArray(raw?.images)
+    ? raw.images.map((url) => sanitizeHttpsUrl(url)).filter(Boolean).slice(0, 8)
+    : [];
+  return {
+    images,
+    themes: normalizeThemes(raw?.themes),
+    heroImage: sanitizeHttpsUrl(raw?.heroImage),
+  };
+}
+
 function readLocalCache() {
   try {
     const raw = window.localStorage.getItem(LOCAL_CACHE_KEY);
     if (!raw) return null;
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
   } catch {
     return null;
   }
@@ -235,10 +337,13 @@ function writeLocalCache() {
     window.localStorage.setItem(
       LOCAL_CACHE_KEY,
       JSON.stringify({
-        release: state.release,
-        content: state.content,
-        shots: state.shots,
-        localDownloadCount: state.localDownloadCount,
+        release: sanitizeRelease(state.release),
+        content: sanitizeContent(state.content),
+        shots: sanitizeShots(state.shots),
+        localDownloadCount:
+          typeof state.localDownloadCount === 'number' && state.localDownloadCount >= 0
+            ? state.localDownloadCount
+            : 0,
       })
     );
   } catch {
@@ -246,70 +351,18 @@ function writeLocalCache() {
   }
 }
 
-function normalizeFeatures(rawContent) {
-  if (Array.isArray(rawContent?.featuresList) && rawContent.featuresList.length > 0) {
-    return rawContent.featuresList.map((f, idx) => ({
-      id: String(f.id || `feat-${idx + 1}`).slice(0, 64),
-      glyph: String(f.glyph || 'ሀ').slice(0, 16),
-      title: String(f.title || 'Feature').slice(0, 120),
-      text: String(f.text || '').slice(0, 400),
-      accent: ['green', 'gold', 'red'].includes(f.accent) ? f.accent : 'green',
-      visible: f.visible !== false,
-    }));
-  }
-  if (typeof rawContent?.features === 'string' && rawContent.features.trim()) {
-    return rawContent.features
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line, idx) => {
-        const [glyph, title, text] = line.split('|').map((s) => s.trim());
-        return {
-          id: `feat-${idx + 1}`,
-          glyph: glyph || 'ሀ',
-          title: title || 'Feature',
-          text: text || '',
-          accent: ['green', 'gold', 'red'][idx % 3],
-          visible: true,
-        };
-      });
-  }
-  return DEFAULT_FEATURES.map((f) => ({ ...f }));
-}
-
-function normalizeThemes(rawThemes) {
-  if (Array.isArray(rawThemes) && rawThemes.length > 0) {
-    return rawThemes.map((t, idx) => ({
-      id: String(t.id || `theme-${idx + 1}`).slice(0, 64),
-      name: String(t.name || `Theme ${idx + 1}`).slice(0, 60),
-      sampleText: String(t.sampleText || 'ሰላም').slice(0, 120),
-      bgColor: String(t.bgColor || '#EBF0E8').slice(0, 20),
-      keyBgColor: String(t.keyBgColor || '#12583F').slice(0, 20),
-      keyTextColor: String(t.keyTextColor || '#FFFFFF').slice(0, 20),
-      accentColor: String(t.accentColor || '#F2B308').slice(0, 20),
-      previewImage: String(t.previewImage || ''),
-    }));
-  }
-  return DEFAULT_THEMES.map((t) => ({ ...t }));
-}
-
 const cached = readLocalCache();
 
 const state = {
   route: parseHashRoute(),
-  release: { ...DEFAULT_RELEASE, ...(cached?.release || {}) },
-  content: {
-    ...DEFAULT_CONTENT,
-    ...(cached?.content || {}),
-    featuresList: normalizeFeatures(cached?.content || DEFAULT_CONTENT),
-  },
-  shots: {
-    images: Array.isArray(cached?.shots?.images) ? cached.shots.images : [],
-    themes: normalizeThemes(cached?.shots?.themes),
-    heroImage: typeof cached?.shots?.heroImage === 'string' ? cached.shots.heroImage : '',
-  },
+  release: sanitizeRelease(cached?.release || DEFAULT_RELEASE),
+  content: sanitizeContent(cached?.content || DEFAULT_CONTENT),
+  shots: sanitizeShots(cached?.shots || DEFAULT_SHOTS),
   downloadsCount: null,
-  localDownloadCount: typeof cached?.localDownloadCount === 'number' ? cached.localDownloadCount : 0,
+  localDownloadCount:
+    typeof cached?.localDownloadCount === 'number' && cached.localDownloadCount >= 0
+      ? cached.localDownloadCount
+      : 0,
   authReady: false,
   user: null,
   demoInput: 'selam',
@@ -338,68 +391,228 @@ function parseHashRoute() {
   return '/';
 }
 
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function hasEthiopic(text) {
   return /[\u1200-\u137F]/.test(text);
 }
 
-function renderRichText(raw) {
+function clearAdminSessionState() {
+  state.user = null;
+  state.downloadsCount = null;
+  state.adminDirty = false;
+  state.confirmReset = false;
+  state.expandedFeatureIdx = 0;
+}
+
+function el(tag, attrs = null, ...children) {
+  const node = document.createElement(tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'className') {
+        node.className = String(v);
+      } else if (k === 'style' && typeof v === 'object') {
+        Object.assign(node.style, v);
+      } else if (k === 'value') {
+        node.value = String(v);
+      } else if (k === 'checked') {
+        node.checked = Boolean(v);
+      } else if (k === 'disabled') {
+        node.disabled = Boolean(v);
+      } else if (k === 'hidden') {
+        node.hidden = Boolean(v);
+      } else if (k === 'selected') {
+        node.selected = Boolean(v);
+      } else if (k === 'htmlFor') {
+        node.htmlFor = String(v);
+      } else if (k === 'dataset' && typeof v === 'object') {
+        for (const [dk, dv] of Object.entries(v)) {
+          node.dataset[dk] = String(dv);
+        }
+      } else if (v === true) {
+        node.setAttribute(k, '');
+      } else {
+        node.setAttribute(k, String(v));
+      }
+    }
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined || child === false) continue;
+    if (child instanceof Node) {
+      node.appendChild(child);
+    } else {
+      node.appendChild(document.createTextNode(String(child)));
+    }
+  }
+  return node;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+const ICON_SPECS = {
+  up: { size: 16, strokeWidth: '2.2', shapes: [['path', { d: 'M18 15l-6-6-6 6' }]] },
+  down: { size: 16, strokeWidth: '2.2', shapes: [['path', { d: 'M6 9l6 6 6-6' }]] },
+  eye: {
+    size: 16,
+    strokeWidth: '2.1',
+    shapes: [
+      ['path', { d: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z' }],
+      ['circle', { cx: '12', cy: '12', r: '3' }],
+    ],
+  },
+  eyeOff: {
+    size: 16,
+    strokeWidth: '2.1',
+    shapes: [
+      ['path', { d: 'M17.94 17.94A10.94 10.94 0 0 1 12 19c-6.5 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94' }],
+      ['path', { d: 'M9.9 4.24A10.94 10.94 0 0 1 12 4c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19' }],
+      ['path', { d: 'M1 1l22 22' }],
+    ],
+  },
+  trash: {
+    size: 16,
+    strokeWidth: '2.1',
+    shapes: [
+      ['path', { d: 'M3 6h18' }],
+      ['path', { d: 'M8 6V4h8v2' }],
+      ['path', { d: 'M19 6l-1 14H6L5 6' }],
+    ],
+  },
+  plus: {
+    size: 16,
+    strokeWidth: '2.4',
+    shapes: [
+      ['path', { d: 'M12 5v14' }],
+      ['path', { d: 'M5 12h14' }],
+    ],
+  },
+  pkg: {
+    size: 17,
+    strokeWidth: '2',
+    shapes: [
+      ['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }],
+      ['polyline', { points: '7 10 12 15 17 10' }],
+      ['line', { x1: '12', y1: '15', x2: '12', y2: '3' }],
+    ],
+  },
+  grid: {
+    size: 17,
+    strokeWidth: '2',
+    shapes: [
+      ['rect', { x: '3', y: '3', width: '7', height: '7', rx: '1' }],
+      ['rect', { x: '14', y: '3', width: '7', height: '7', rx: '1' }],
+      ['rect', { x: '14', y: '14', width: '7', height: '7', rx: '1' }],
+      ['rect', { x: '3', y: '14', width: '7', height: '7', rx: '1' }],
+    ],
+  },
+  palette: {
+    size: 17,
+    strokeWidth: '2',
+    shapes: [
+      ['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2' }],
+      ['circle', { cx: '8.5', cy: '8.5', r: '1.5' }],
+      ['path', { d: 'M21 15l-5-5L5 21' }],
+    ],
+  },
+  fileText: {
+    size: 17,
+    strokeWidth: '2',
+    shapes: [
+      ['path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' }],
+      ['polyline', { points: '14 2 14 8 20 8' }],
+      ['line', { x1: '16', y1: '13', x2: '8', y2: '13' }],
+      ['line', { x1: '16', y1: '17', x2: '8', y2: '17' }],
+    ],
+  },
+  external: {
+    size: 15,
+    strokeWidth: '2.1',
+    shapes: [
+      ['path', { d: 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' }],
+      ['polyline', { points: '15 3 21 3 21 9' }],
+      ['line', { x1: '10', y1: '14', x2: '21', y2: '3' }],
+    ],
+  },
+  signout: {
+    size: 15,
+    strokeWidth: '2.1',
+    shapes: [
+      ['path', { d: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4' }],
+      ['polyline', { points: '16 17 21 12 16 7' }],
+      ['line', { x1: '21', y1: '12', x2: '9', y2: '12' }],
+    ],
+  },
+  reset: {
+    size: 15,
+    strokeWidth: '2.1',
+    shapes: [
+      ['polyline', { points: '1 4 1 10 7 10' }],
+      ['path', { d: 'M3.51 15a9 9 0 1 0 2.13-9.36L1 10' }],
+    ],
+  },
+};
+
+function createSvgIcon(name) {
+  const spec = ICON_SPECS[name];
+  if (!spec) return document.createTextNode('');
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', String(spec.size));
+  svg.setAttribute('height', String(spec.size));
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', spec.strokeWidth);
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const [shapeTag, shapeAttrs] of spec.shapes) {
+    const child = document.createElementNS(SVG_NS, shapeTag);
+    for (const [k, v] of Object.entries(shapeAttrs)) {
+      child.setAttribute(k, v);
+    }
+    svg.appendChild(child);
+  }
+  return svg;
+}
+
+function renderRichTextNodes(raw) {
   const lines = String(raw || '').split('\n');
-  let html = '';
-  let inList = false;
+  const nodes = [];
+  let currentList = null;
+
+  const flushList = () => {
+    if (currentList) {
+      nodes.push(currentList);
+      currentList = null;
+    }
+  };
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) {
-      if (inList) {
-        html += '</ul>';
-        inList = false;
-      }
+      flushList();
       continue;
     }
 
     if (line.startsWith('# ')) {
-      if (inList) {
-        html += '</ul>';
-        inList = false;
-      }
+      flushList();
       const headingText = line.slice(2).trim();
-      const langAttr = hasEthiopic(headingText) ? ' lang="am"' : '';
-      html += `<h2${langAttr}>${escapeHtml(headingText)}</h2>`;
+      nodes.push(el('h2', hasEthiopic(headingText) ? { lang: 'am' } : null, headingText));
     } else if (line.startsWith('- ')) {
-      if (!inList) {
-        html += '<ul>';
-        inList = true;
-      }
+      if (!currentList) currentList = el('ul');
       const itemText = line.slice(2).trim();
-      const langAttr = hasEthiopic(itemText) ? ' lang="am"' : '';
-      html += `<li${langAttr}>${escapeHtml(itemText)}</li>`;
+      currentList.appendChild(el('li', hasEthiopic(itemText) ? { lang: 'am' } : null, itemText));
     } else {
-      if (inList) {
-        html += '</ul>';
-        inList = false;
-      }
-      const langAttr = hasEthiopic(line) ? ' lang="am"' : '';
-      html += `<p${langAttr}>${escapeHtml(line)}</p>`;
+      flushList();
+      nodes.push(el('p', hasEthiopic(line) ? { lang: 'am' } : null, line));
     }
   }
 
-  if (inList) {
-    html += '</ul>';
-  }
-  return html;
+  flushList();
+  return nodes;
 }
 
 function showToast(type, text) {
-  state.toast = { type, text };
+  state.toast = { type, text: String(text || '') };
   render();
 }
 
@@ -409,819 +622,1472 @@ function clearToast() {
 
 function buildDownloadButton(extraClass = '') {
   const enabled = state.release.downloadsEnabled !== false;
-  const apkUrl = state.release.apkUrl.trim();
-  const version = state.release.version.trim();
-  const versionHtml = version
-    ? `<span class="btn-version">${escapeHtml(version)}</span>`
-    : '';
+  const apkUrl = sanitizeHttpsUrl(state.release.apkUrl);
+  const version = String(state.release.version || '').trim();
+  const versionSpan = version ? el('span', { className: 'btn-version' }, version) : null;
+  const className = `btn-download ${extraClass}`.trim();
 
   if (!enabled) {
-    return `<a class="btn-download ${extraClass}" href="#/about" aria-disabled="true" data-download-paused="true">Downloads paused ${versionHtml}</a>`;
+    return el(
+      'a',
+      {
+        className,
+        href: '#/about',
+        'aria-disabled': 'true',
+        'data-download-paused': 'true',
+      },
+      'Downloads paused ',
+      versionSpan
+    );
   }
 
   if (!apkUrl) {
-    return `<a class="btn-download ${extraClass}" href="#/about" aria-disabled="true" data-download-pending="true">Download APK ${versionHtml}</a>`;
+    return el(
+      'a',
+      {
+        className,
+        href: '#/about',
+        'aria-disabled': 'true',
+        'data-download-pending': 'true',
+      },
+      'Download APK ',
+      versionSpan
+    );
   }
 
-  return `<a class="btn-download ${extraClass}" href="${escapeHtml(apkUrl)}" target="_blank" rel="noopener" data-download-apk="true">Download APK ${versionHtml}</a>`;
+  return el(
+    'a',
+    {
+      className,
+      href: apkUrl,
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      'data-download-apk': 'true',
+    },
+    'Download APK ',
+    versionSpan
+  );
 }
 
 function buildReleaseSpecs() {
-  const size = state.release.sizeMB.trim();
-  const minAndroid = state.release.minAndroid.trim();
-  if (!size && !minAndroid) return '';
+  const size = String(state.release.sizeMB || '').trim();
+  const minAndroid = String(state.release.minAndroid || '').trim();
+  if (!size && !minAndroid) return null;
 
   const items = [];
   if (size) {
     const label = /mb|gb|kb/i.test(size) ? size : `${size} MB`;
-    items.push(`<span>Size: ${escapeHtml(label)}</span>`);
+    items.push(el('span', null, `Size: ${label}`));
   }
   if (minAndroid) {
-    items.push(`<span>Requires: ${escapeHtml(minAndroid)}</span>`);
+    items.push(el('span', null, `Requires: ${minAndroid}`));
   }
-  return `<div class="release-specs">${items.join('')}</div>`;
+  return el('div', { className: 'release-specs' }, items);
 }
 
 function renderThemeAndShotFrames() {
   const row1 = ['ሀ', 'ለ', 'ሐ', 'መ', 'ሠ', 'ረ', 'ሰ'];
   const row2 = ['አ', 'በ', 'ገ', 'ደ', 'ሀ', 'ወ', 'ዘ'];
 
-  const uploadedFrames = (state.shots.images || []).map(
-    (src, idx) => `
-    <div class="phone-frame">
-      <img src="${escapeHtml(src)}" alt="Abyssinia Keyboard screenshot ${idx + 1}" />
-    </div>`
-  );
+  const uploadedFrames = (state.shots.images || [])
+    .map((rawSrc) => sanitizeHttpsUrl(rawSrc))
+    .filter(Boolean)
+    .map((src, idx) =>
+      el(
+        'div',
+        { className: 'phone-frame' },
+        el('img', {
+          src,
+          alt: `Abyssinia Keyboard screenshot ${idx + 1}`,
+          referrerpolicy: 'no-referrer',
+        })
+      )
+    );
 
   const themeFrames = (state.shots.themes || []).map((theme) => {
-    if (theme.previewImage) {
-      return `
-        <div class="phone-frame">
-          <img class="mockup-preview-img" src="${escapeHtml(theme.previewImage)}" alt="${escapeHtml(theme.name)} keyboard theme preview" />
-          <div class="mockup-theme-label">${escapeHtml(theme.name)}</div>
-        </div>
-      `;
+    const safePreview = sanitizeHttpsUrl(theme.previewImage);
+    if (safePreview) {
+      return el(
+        'div',
+        { className: 'phone-frame' },
+        el('img', {
+          className: 'mockup-preview-img',
+          src: safePreview,
+          alt: `${theme.name} keyboard theme preview`,
+          referrerpolicy: 'no-referrer',
+        }),
+        el('div', { className: 'mockup-theme-label' }, theme.name)
+      );
     }
 
-    return `
-      <div class="phone-frame">
-        <div class="mockup-screen" style="background: ${escapeHtml(theme.bgColor)}; color: ${escapeHtml(theme.keyTextColor === '#FFFFFF' && theme.bgColor === '#FFFFFF' ? '#0A1D16' : theme.bgColor === '#0A1D16' ? '#FFFFFF' : '#0A1D16')};">
-          <div class="mockup-message amharic" lang="am" style="background: rgba(255,255,255,0.88); color: #0A1D16;">${escapeHtml(theme.sampleText)}</div>
-          <div class="mockup-keys" aria-hidden="true" style="background: rgba(10, 29, 22, 0.14);">
-            <div class="mockup-key-row">
-              ${row1
-                .map(
-                  (k) =>
-                    `<div class="mockup-key" style="background: ${escapeHtml(theme.keyBgColor)}; color: ${escapeHtml(theme.keyTextColor)};">${k}</div>`
-                )
-                .join('')}
-            </div>
-            <div class="mockup-key-row">
-              ${row2
-                .map(
-                  (k) =>
-                    `<div class="mockup-key" style="background: ${escapeHtml(theme.keyBgColor)}; color: ${escapeHtml(theme.keyTextColor)};">${k}</div>`
-                )
-                .join('')}
-            </div>
-            <div class="mockup-space-row">
-              <div class="mockup-key" style="background: ${escapeHtml(theme.keyBgColor)}; color: ${escapeHtml(theme.keyTextColor)};">123</div>
-              <div class="mockup-key" style="background: ${escapeHtml(theme.keyBgColor)}; color: ${escapeHtml(theme.keyTextColor)};">አማርኛ</div>
-              <div class="mockup-key" style="background: ${escapeHtml(theme.accentColor)}; color: ${theme.accentColor.toUpperCase() === '#F2B308' ? '#0A1D16' : '#FFFFFF'};">እሺ</div>
-            </div>
-          </div>
-        </div>
-        <div class="mockup-theme-label">${escapeHtml(theme.name)}</div>
-      </div>
-    `;
+    const bgColor = sanitizeHexColor(theme.bgColor, '#EBF0E8');
+    const keyBgColor = sanitizeHexColor(theme.keyBgColor, '#12583F');
+    const keyTextColor = sanitizeHexColor(theme.keyTextColor, '#FFFFFF');
+    const accentColor = sanitizeHexColor(theme.accentColor, '#F2B308');
+    const screenColor = bgColor.toUpperCase() === '#0A1D16' ? '#FFFFFF' : '#0A1D16';
+    const enterTextColor = accentColor.toUpperCase() === '#F2B308' ? '#0A1D16' : '#FFFFFF';
+
+    const makeKey = (label, isAccent = false) =>
+      el(
+        'div',
+        {
+          className: 'mockup-key',
+          style: {
+            background: isAccent ? accentColor : keyBgColor,
+            color: isAccent ? enterTextColor : keyTextColor,
+          },
+        },
+        label
+      );
+
+    return el(
+      'div',
+      { className: 'phone-frame' },
+      el(
+        'div',
+        { className: 'mockup-screen', style: { background: bgColor, color: screenColor } },
+        el(
+          'div',
+          {
+            className: 'mockup-message amharic',
+            lang: 'am',
+            style: { background: 'rgba(255,255,255,0.88)', color: '#0A1D16' },
+          },
+          theme.sampleText
+        ),
+        el(
+          'div',
+          {
+            className: 'mockup-keys',
+            'aria-hidden': 'true',
+            style: { background: 'rgba(10, 29, 22, 0.14)' },
+          },
+          el('div', { className: 'mockup-key-row' }, row1.map((k) => makeKey(k))),
+          el('div', { className: 'mockup-key-row' }, row2.map((k) => makeKey(k))),
+          el(
+            'div',
+            { className: 'mockup-space-row' },
+            makeKey('123'),
+            makeKey('አማርኛ'),
+            makeKey('እሺ', true)
+          )
+        )
+      ),
+      el('div', { className: 'mockup-theme-label' }, theme.name)
+    );
   });
 
-  return [...uploadedFrames, ...themeFrames].join('');
+  return [...uploadedFrames, ...themeFrames];
 }
 
 function renderHeader() {
   const route = state.route;
-  return `
-    <div class="flag-stripe" aria-hidden="true"></div>
-    <header class="site-header">
-      <div class="container header-inner">
-        <a class="brand-link" href="#/" id="secret-logo-trigger">
-          <span class="brand-key" aria-hidden="true">አ</span>
-          <span class="brand-name">Abyssinia Keyboard</span>
-        </a>
-        <nav class="nav-links" aria-label="Primary navigation">
-          <a class="nav-link ${route === '/' ? 'is-active' : ''}" href="#/">Home</a>
-          <a class="nav-link ${route === '/privacy' ? 'is-active' : ''}" href="#/privacy">Privacy</a>
-          <a class="nav-link ${route === '/about' ? 'is-active' : ''}" href="#/about">About</a>
-        </nav>
-      </div>
-    </header>
-  `;
+  return [
+    el('div', { className: 'flag-stripe', 'aria-hidden': 'true' }),
+    el(
+      'header',
+      { className: 'site-header' },
+      el(
+        'div',
+        { className: 'container header-inner' },
+        el(
+          'a',
+          { className: 'brand-link', href: '#/', id: 'secret-logo-trigger' },
+          el('span', { className: 'brand-key', 'aria-hidden': 'true' }, 'አ'),
+          el('span', { className: 'brand-name' }, 'Abyssinia Keyboard')
+        ),
+        el(
+          'nav',
+          { className: 'nav-links', 'aria-label': 'Primary navigation' },
+          el('a', { className: `nav-link ${route === '/' ? 'is-active' : ''}`, href: '#/' }, 'Home'),
+          el(
+            'a',
+            { className: `nav-link ${route === '/privacy' ? 'is-active' : ''}`, href: '#/privacy' },
+            'Privacy'
+          ),
+          el(
+            'a',
+            { className: `nav-link ${route === '/about' ? 'is-active' : ''}`, href: '#/about' },
+            'About'
+          )
+        )
+      )
+    ),
+  ];
 }
 
 function renderFooter() {
   const year = new Date().getFullYear();
-  return `
-    <div class="tilet-band" aria-hidden="true"></div>
-    <footer class="site-footer">
-      <div class="container footer-inner">
-        <div>© ${year} Abyssinia Keyboard</div>
-        <div class="footer-links">
-          <a class="footer-link" href="#/privacy">Privacy</a>
-          <a class="footer-link" href="#/about">Contact</a>
-        </div>
-      </div>
-    </footer>
-  `;
+  return [
+    el('div', { className: 'tilet-band', 'aria-hidden': 'true' }),
+    el(
+      'footer',
+      { className: 'site-footer' },
+      el(
+        'div',
+        { className: 'container footer-inner' },
+        el('div', null, `© ${year} Abyssinia Keyboard`),
+        el(
+          'div',
+          { className: 'footer-links' },
+          el('a', { className: 'footer-link', href: '#/privacy' }, 'Privacy'),
+          el('a', { className: 'footer-link', href: '#/about' }, 'Contact')
+        )
+      )
+    ),
+  ];
 }
 
 function renderHomePage() {
   const visibleFeatures = (state.content.featuresList || []).filter((f) => f.visible !== false);
   const demoOutput = transliterateAmharic(state.demoInput);
   const enabled = state.release.downloadsEnabled !== false;
-  const apkUrl = state.release.apkUrl.trim();
+  const apkUrl = sanitizeHttpsUrl(state.release.apkUrl);
 
-  let statusLine = '';
+  let statusLine = null;
   if (!enabled) {
-    statusLine = '<p class="hero-direct-note">APK downloads are temporarily paused.</p>';
+    statusLine = el('p', { className: 'hero-direct-note' }, 'APK downloads are paused.');
   } else if (!apkUrl) {
-    statusLine =
-      '<p class="hero-direct-note">APK download link will appear here once published by the site administrator.</p>';
+    statusLine = el(
+      'p',
+      { className: 'hero-direct-note' },
+      'APK link will appear here once published.'
+    );
   }
 
-  const heroImageBlock = state.shots.heroImage
-    ? `<img class="hero-preview-img" src="${escapeHtml(state.shots.heroImage)}" alt="Abyssinia Keyboard Android preview" />`
-    : '';
+  const safeHeroImage = sanitizeHttpsUrl(state.shots.heroImage);
+  const heroImageBlock = safeHeroImage
+    ? el('img', {
+        className: 'hero-preview-img',
+        src: safeHeroImage,
+        alt: 'Abyssinia Keyboard Android preview',
+        referrerpolicy: 'no-referrer',
+      })
+    : null;
 
-  return `
-    <section class="hero-band">
-      <div class="hero-watermark" aria-hidden="true">አ</div>
-      <div class="container hero-grid">
-        <div class="hero-copy">
-          <h1 class="hero-headline">${escapeHtml(state.content.heroHeadline)}</h1>
-          <p class="hero-text">${escapeHtml(state.content.heroText)}</p>
-          <div class="hero-actions">
-            ${buildDownloadButton()}
-            ${buildReleaseSpecs()}
-            <p class="hero-direct-note">Direct APK download. No Play Store needed.</p>
-            ${statusLine}
-          </div>
-        </div>
-
-        <div class="hero-visual-stack">
-          ${heroImageBlock}
-          <div class="demo-panel" aria-label="Live Amharic phonetic typing demo">
-            <div>
-              <label class="demo-label" for="live-phonetic-input">Try phonetic typing here</label>
-              <input
-                id="live-phonetic-input"
-                class="demo-input"
-                type="text"
-                value="${escapeHtml(state.demoInput)}"
-                placeholder="Type selam, buna, shai, egna..."
-                maxlength="60"
-                autocomplete="off"
-                spellcheck="false"
-              />
-            </div>
-
-            <div class="demo-output-box">
-              <output id="live-phonetic-output" class="demo-output-text" for="live-phonetic-input" lang="am">
-                ${escapeHtml(demoOutput || 'ሰላም')}
-              </output>
-            </div>
-
-            <div class="demo-presets">
-              <button type="button" class="demo-preset-btn" data-preset="selam">selam</button>
-              <button type="button" class="demo-preset-btn" data-preset="buna">buna</button>
-              <button type="button" class="demo-preset-btn" data-preset="shai">shai</button>
-              <button type="button" class="demo-preset-btn" data-preset="choma">choma</button>
-              <button type="button" class="demo-preset-btn" data-preset="egna">egna</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="features-band" aria-labelledby="features-heading">
-      <div class="container">
-        <h2 id="features-heading" class="section-heading">What is inside Abyssinia Keyboard</h2>
-        <div class="features-grid">
-          ${visibleFeatures
-            .map((feat, idx) => {
-              const isLead = idx === 0;
-              const edgeClass = `edge-${feat.accent || 'green'}`;
-              return `
-                <article class="feature-card ${isLead ? 'is-lead' : edgeClass}">
-                  <div class="feature-glyph" aria-hidden="true" lang="am">${escapeHtml(feat.glyph)}</div>
-                  <h3 class="feature-title">${escapeHtml(feat.title)}</h3>
-                  <p class="feature-desc">${escapeHtml(feat.text)}</p>
-                </article>`;
-            })
-            .join('')}
-        </div>
-      </div>
-    </section>
-
-    <section class="shots-band" aria-labelledby="shots-heading">
-      <div class="container">
-        <h2 id="shots-heading" class="shots-heading">Keyboard themes and previews</h2>
-        <div class="shots-row" tabindex="0" aria-label="Phone screenshots and themes">
-          ${renderThemeAndShotFrames()}
-        </div>
-      </div>
-    </section>
-
-    <section class="cta-band" aria-labelledby="cta-heading">
-      <div class="container cta-inner">
-        <h2 id="cta-heading" class="cta-headline">${escapeHtml(state.content.installHeadline)}</h2>
-        <p class="cta-install-note">${escapeHtml(state.content.installText)}</p>
-        ${buildDownloadButton()}
-        ${buildReleaseSpecs()}
-      </div>
-    </section>
-  `;
+  return [
+    el(
+      'section',
+      { className: 'hero-band' },
+      el(
+        'div',
+        { className: 'container hero-grid' },
+        el(
+          'div',
+          { className: 'hero-copy' },
+          el('h1', { className: 'hero-headline' }, state.content.heroHeadline),
+          el('p', { className: 'hero-text' }, state.content.heroText),
+          el(
+            'div',
+            { className: 'hero-actions' },
+            buildDownloadButton(),
+            buildReleaseSpecs(),
+            el('p', { className: 'hero-direct-note' }, 'Direct Android APK · No Play Store needed'),
+            statusLine
+          )
+        ),
+        el(
+          'div',
+          { className: 'hero-visual-stack' },
+          heroImageBlock,
+          el(
+            'div',
+            { className: 'demo-panel', 'aria-label': 'Live Amharic phonetic typing demo' },
+            el(
+              'div',
+              null,
+              el('label', { className: 'demo-label', htmlFor: 'live-phonetic-input' }, 'Try phonetic typing here'),
+              el('input', {
+                id: 'live-phonetic-input',
+                className: 'demo-input',
+                type: 'text',
+                value: state.demoInput,
+                placeholder: 'Type selam, buna, shai, egna...',
+                maxlength: '60',
+                autocomplete: 'off',
+                spellcheck: 'false',
+              })
+            ),
+            el(
+              'div',
+              { className: 'demo-output-box' },
+              el(
+                'output',
+                {
+                  id: 'live-phonetic-output',
+                  className: 'demo-output-text',
+                  for: 'live-phonetic-input',
+                  lang: 'am',
+                },
+                demoOutput || 'ሰላም'
+              )
+            ),
+            el(
+              'div',
+              { className: 'demo-presets' },
+              ['selam', 'buna', 'shai', 'choma', 'egna'].map((preset) =>
+                el(
+                  'button',
+                  { type: 'button', className: 'demo-preset-btn', 'data-preset': preset },
+                  preset
+                )
+              )
+            )
+          )
+        )
+      )
+    ),
+    el(
+      'section',
+      { className: 'features-band', 'aria-labelledby': 'features-heading' },
+      el(
+        'div',
+        { className: 'container' },
+        el('h2', { id: 'features-heading', className: 'section-heading' }, 'What is inside Abyssinia Keyboard'),
+        el(
+          'div',
+          { className: 'features-grid' },
+          visibleFeatures.map((feat, idx) => {
+            const isLead = idx === 0;
+            const edgeClass = `edge-${feat.accent || 'green'}`;
+            return el(
+              'article',
+              { className: `feature-card ${isLead ? 'is-lead' : edgeClass}` },
+              el('div', { className: 'feature-glyph', 'aria-hidden': 'true', lang: 'am' }, feat.glyph),
+              el('h3', { className: 'feature-title' }, feat.title),
+              el('p', { className: 'feature-desc' }, feat.text)
+            );
+          })
+        )
+      )
+    ),
+    el(
+      'section',
+      { className: 'shots-band', 'aria-labelledby': 'shots-heading' },
+      el(
+        'div',
+        { className: 'container' },
+        el('h2', { id: 'shots-heading', className: 'shots-heading' }, 'Keyboard themes and previews'),
+        el(
+          'div',
+          { className: 'shots-row', tabindex: '0', 'aria-label': 'Phone screenshots and themes' },
+          renderThemeAndShotFrames()
+        )
+      )
+    ),
+    el(
+      'section',
+      { className: 'cta-band', 'aria-labelledby': 'cta-heading' },
+      el(
+        'div',
+        { className: 'container cta-inner' },
+        el('h2', { id: 'cta-heading', className: 'cta-headline' }, state.content.installHeadline),
+        el('p', { className: 'cta-install-note' }, state.content.installText),
+        buildDownloadButton(),
+        buildReleaseSpecs()
+      )
+    ),
+  ];
 }
 
 function renderPrivacyPage() {
-  return `
-    <section class="page-section">
-      <div class="narrow-container">
-        <article class="page-card">
-          <h1 class="page-title">Privacy Policy</h1>
-          <div class="rich-text">
-            ${renderRichText(state.content.privacyText)}
-          </div>
-        </article>
-      </div>
-    </section>
-  `;
+  return el(
+    'section',
+    { className: 'page-section' },
+    el(
+      'div',
+      { className: 'narrow-container' },
+      el(
+        'article',
+        { className: 'page-card' },
+        el('h1', { className: 'page-title' }, 'Privacy Policy'),
+        el('div', { className: 'rich-text' }, renderRichTextNodes(state.content.privacyText))
+      )
+    )
+  );
 }
 
 function renderAboutPage() {
-  const email = state.content.contactEmail.trim() || AUTHORIZED_ADMIN_EMAILS[0];
-  return `
-    <section class="page-section">
-      <div class="narrow-container">
-        <article class="page-card">
-          <h1 class="page-title">About and Contact</h1>
-          <div class="rich-text">
-            ${renderRichText(state.content.aboutText)}
-          </div>
-          <p style="margin-top: 20px;">
-            Email directly: <a href="mailto:${escapeHtml(email)}"><strong>${escapeHtml(email)}</strong></a>
-          </p>
-        </article>
-
-        <article class="page-card">
-          <h2 style="font-size: 26px; margin-bottom: 16px;">Send an email</h2>
-          <form id="contact-mailto-form" class="form-stack">
-            <div>
-              <label class="field-label" for="contact-subject">Subject</label>
-              <input id="contact-subject" class="field-input" type="text" required maxlength="140" placeholder="Question about Abyssinia Keyboard" />
-            </div>
-            <div>
-              <label class="field-label" for="contact-body">Message</label>
-              <textarea id="contact-body" class="field-textarea" required maxlength="2000" placeholder="Write your message here..."></textarea>
-            </div>
-            <div>
-              <button type="submit" class="btn-download">Open Email App</button>
-            </div>
-          </form>
-        </article>
-      </div>
-    </section>
-  `;
+  const email = sanitizeEmail(state.content.contactEmail, AUTHORIZED_ADMIN_EMAILS[0]);
+  return el(
+    'section',
+    { className: 'page-section' },
+    el(
+      'div',
+      { className: 'narrow-container' },
+      el(
+        'article',
+        { className: 'page-card' },
+        el('h1', { className: 'page-title' }, 'About and Contact'),
+        el('div', { className: 'rich-text' }, renderRichTextNodes(state.content.aboutText)),
+        el(
+          'p',
+          { style: { marginTop: '20px' } },
+          'Email directly: ',
+          el('a', { href: `mailto:${encodeURIComponent(email)}` }, el('strong', null, email))
+        )
+      ),
+      el(
+        'article',
+        { className: 'page-card' },
+        el('h2', { style: { fontSize: '26px', marginBottom: '16px' } }, 'Send an email'),
+        el(
+          'form',
+          { id: 'contact-mailto-form', className: 'form-stack' },
+          el(
+            'div',
+            null,
+            el('label', { className: 'field-label', htmlFor: 'contact-subject' }, 'Subject'),
+            el('input', {
+              id: 'contact-subject',
+              className: 'field-input',
+              type: 'text',
+              required: true,
+              maxlength: '140',
+              placeholder: 'Question about Abyssinia Keyboard',
+            })
+          ),
+          el(
+            'div',
+            null,
+            el('label', { className: 'field-label', htmlFor: 'contact-body' }, 'Message'),
+            el('textarea', {
+              id: 'contact-body',
+              className: 'field-textarea',
+              required: true,
+              maxlength: '2000',
+              placeholder: 'Write your message here...',
+            })
+          ),
+          el('div', null, el('button', { type: 'submit', className: 'btn-download' }, 'Open Email App'))
+        )
+      )
+    )
+  );
 }
 
-function renderToast() {
-  if (!state.toast) return '';
+function renderToastNode() {
+  if (!state.toast) return null;
   const cls =
     state.toast.type === 'error'
       ? 'toast-error'
       : state.toast.type === 'info'
         ? 'toast-info'
         : 'toast-success';
-  return `<div class="toast ${cls}" role="status">${escapeHtml(state.toast.text)}</div>`;
+  return el('div', { className: `toast ${cls}`, role: 'status' }, state.toast.text);
 }
 
-function renderAuthSetupGuide() {
-  return `
-    <div>
-      <button type="button" class="auth-help-toggle" data-toggle-auth-help aria-expanded="${state.authSetupGuideOpen ? 'true' : 'false'}">
-        ${state.authSetupGuideOpen ? 'Hide Firebase sign-in setup steps' : 'How to enable Email or Google sign-in'}
-      </button>
-      ${
-        state.authSetupGuideOpen
-          ? `<div class="auth-setup-box">
-              <div class="auth-setup-title">Enable sign-in in Firebase Console</div>
-              <ol class="auth-setup-steps">
-                <li>Open <strong>Firebase Console &gt; Authentication &gt; Sign-in method</strong>.</li>
-                <li>Enable <strong>Email/Password</strong> (and <strong>Google</strong>) and save.</li>
-                <li>Under <strong>Authentication &gt; Users</strong>, add your authorized email.</li>
-              </ol>
-            </div>`
-          : ''
-      }
-    </div>
-  `;
+function renderAuthSetupGuideNode() {
+  return el(
+    'div',
+    null,
+    el(
+      'button',
+      {
+        type: 'button',
+        className: 'auth-help-toggle',
+        'data-toggle-auth-help': 'true',
+        'aria-expanded': state.authSetupGuideOpen ? 'true' : 'false',
+      },
+      state.authSetupGuideOpen ? 'Hide sign-in troubleshooting' : 'Sign-in troubleshooting'
+    ),
+    state.authSetupGuideOpen
+      ? el(
+          'div',
+          { className: 'auth-setup-box' },
+          el('div', { className: 'auth-setup-title' }, 'Firebase Authentication Providers'),
+          el(
+            'ol',
+            { className: 'auth-setup-steps' },
+            el(
+              'li',
+              null,
+              'Open ',
+              el('strong', null, 'Firebase Console > Authentication > Sign-in method'),
+              '.'
+            ),
+            el(
+              'li',
+              null,
+              'Ensure ',
+              el('strong', null, 'Email/Password'),
+              ' and ',
+              el('strong', null, 'Google'),
+              ' sign-in providers are enabled.'
+            ),
+            el('li', null, 'Sign in using a verified authorized administrator account.')
+          )
+        )
+      : null
+  );
 }
 
 function renderLoginModal() {
-  if (!state.loginModalOpen) return '';
-  const errHtml = state.loginModalError
-    ? `<div class="toast toast-error" role="alert">${escapeHtml(state.loginModalError)}</div>`
-    : '';
+  if (!state.loginModalOpen) return null;
+  const errBox = state.loginModalError
+    ? el('div', { className: 'toast toast-error', role: 'alert' }, state.loginModalError)
+    : null;
 
-  return `
-    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="admin-modal-title">
-      <div class="modal-card">
-        <div class="modal-header">
-          <h2 id="admin-modal-title" style="font-size: 24px;">Admin sign in</h2>
-          <button type="button" class="modal-close" id="close-login-modal" aria-label="Close admin sign in">Close</button>
-        </div>
-        ${errHtml}
-        <div class="form-stack">
-          <button type="button" id="modal-google-signin" class="btn-download" style="width: 100%;" ${state.signingIn ? 'disabled aria-disabled="true"' : ''}>
-            ${state.signingIn ? 'Signing in...' : 'Sign in with Google'}
-          </button>
-          <hr class="admin-divider" />
-          <form id="modal-email-signin-form" class="form-stack">
-            <div>
-              <label class="field-label-sm" for="modal-email">Admin email</label>
-              <input id="modal-email" class="field-input-sm" type="email" required autocomplete="email" placeholder="abyssiniakeyboard@gmail.com" ${state.signingIn ? 'disabled' : ''} />
-            </div>
-            <div>
-              <label class="field-label-sm" for="modal-password">Password</label>
-              <input id="modal-password" class="field-input-sm" type="password" required autocomplete="current-password" ${state.signingIn ? 'disabled' : ''} />
-            </div>
-            <button type="submit" class="btn-secondary" style="width: 100%;" ${state.signingIn ? 'disabled' : ''}>
-              ${state.signingIn ? 'Signing in...' : 'Sign in with Email'}
-            </button>
-          </form>
-        </div>
-        ${renderAuthSetupGuide()}
-      </div>
-    </div>
-  `;
+  return el(
+    'div',
+    { className: 'modal-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'admin-modal-title' },
+    el(
+      'div',
+      { className: 'modal-card' },
+      el(
+        'div',
+        { className: 'modal-header' },
+        el('h2', { id: 'admin-modal-title', style: { fontSize: '24px' } }, 'Admin sign in'),
+        el(
+          'button',
+          { type: 'button', className: 'modal-close', id: 'close-login-modal', 'aria-label': 'Close admin sign in' },
+          'Close'
+        )
+      ),
+      errBox,
+      el(
+        'div',
+        { className: 'form-stack' },
+        el(
+          'button',
+          {
+            type: 'button',
+            id: 'modal-google-signin',
+            className: 'btn-download',
+            style: { width: '100%' },
+            disabled: state.signingIn,
+            'aria-disabled': state.signingIn ? 'true' : null,
+          },
+          state.signingIn ? 'Signing in...' : 'Sign in with Google'
+        ),
+        el('hr', { className: 'admin-divider' }),
+        el(
+          'form',
+          { id: 'modal-email-signin-form', className: 'form-stack' },
+          el(
+            'div',
+            null,
+            el('label', { className: 'field-label-sm', htmlFor: 'modal-email' }, 'Admin email'),
+            el('input', {
+              id: 'modal-email',
+              className: 'field-input-sm',
+              type: 'email',
+              required: true,
+              autocomplete: 'email',
+              placeholder: 'admin@example.com',
+              disabled: state.signingIn,
+            })
+          ),
+          el(
+            'div',
+            null,
+            el('label', { className: 'field-label-sm', htmlFor: 'modal-password' }, 'Password'),
+            el('input', {
+              id: 'modal-password',
+              className: 'field-input-sm',
+              type: 'password',
+              required: true,
+              autocomplete: 'current-password',
+              disabled: state.signingIn,
+            })
+          ),
+          el(
+            'button',
+            {
+              type: 'submit',
+              className: 'btn-secondary',
+              style: { width: '100%' },
+              disabled: state.signingIn,
+            },
+            state.signingIn ? 'Signing in...' : 'Sign in with Email'
+          )
+        )
+      ),
+      renderAuthSetupGuideNode()
+    )
+  );
 }
 
-const ICONS = {
-  up: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg>',
-  down: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
-  eye: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>',
-  eyeOff: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-6.5 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94"/><path d="M9.9 4.24A10.94 10.94 0 0 1 12 4c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19"/><path d="M1 1l22 22"/></svg>',
-  trash: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>',
-  plus: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>',
-  pkg: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
-  grid: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>',
-  palette: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>',
-  fileText: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>',
-  external: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>',
-  signout: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
-  reset: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>',
-};
-
-function renderApkLivePreviewHtml() {
+function renderApkLivePreviewNodes() {
   const isEnabled = state.release.downloadsEnabled !== false;
-  const hasUrl = Boolean(String(state.release.apkUrl || '').trim());
-  const statusHint = !isEnabled
-    ? 'Public download buttons are currently paused.'
-    : hasUrl
-      ? 'Visitors will download directly from the configured URL.'
-      : 'Add an HTTPS APK URL to activate the live download link.';
-  const specsHtml = buildReleaseSpecs();
+  const rawUrl = String(state.release.apkUrl || '').trim();
+  const safeUrl = sanitizeHttpsUrl(rawUrl);
 
-  return `
-    <div class="admin-preview-label">Live Homepage CTA Preview</div>
-    <div style="pointer-events: none;">
-      ${buildDownloadButton()}
-    </div>
-    ${specsHtml || '<div class="admin-preview-note">Optional size and Android version appear here when filled.</div>'}
-    <div class="admin-preview-note">${escapeHtml(statusHint)}</div>
-  `;
+  let statusHint = 'Add an HTTPS APK URL to activate the live download link.';
+  if (!isEnabled) {
+    statusHint = 'Public download buttons are currently paused.';
+  } else if (safeUrl) {
+    statusHint = 'Visitors will download directly from the configured HTTPS URL.';
+  } else if (rawUrl) {
+    statusHint = 'URL blocked: only https:// links are permitted.';
+  }
+
+  const specsNode = buildReleaseSpecs();
+
+  return [
+    el('div', { className: 'admin-preview-label' }, 'Live Homepage CTA Preview'),
+    el('div', { style: { pointerEvents: 'none' } }, buildDownloadButton()),
+    specsNode ||
+      el(
+        'div',
+        { className: 'admin-preview-note' },
+        'Optional size and Android version appear here when filled.'
+      ),
+    el('div', { className: 'admin-preview-note' }, statusHint),
+  ];
 }
 
 function renderAdminApkTab() {
   const enabled = state.release.downloadsEnabled !== false;
-  return `
-    <div role="tabpanel">
-      <div class="admin-pane-head">
-        <h2 class="admin-pane-title">APK Release</h2>
-        <span class="admin-pane-count">${enabled ? 'Active on live site' : 'Paused on live site'}</span>
-      </div>
-      <div class="admin-split">
-        <div class="form-stack">
-          <label class="admin-switch-row" for="rel-enabled">
-            <div>
-              <div class="admin-switch-title">Public APK Downloads</div>
-              <div class="admin-switch-state ${enabled ? '' : 'is-paused'}">${enabled ? 'Enabled' : 'Paused'}</div>
-            </div>
-            <span class="admin-switch-control">
-              <input id="rel-enabled" type="checkbox" ${enabled ? 'checked' : ''} />
-              <span class="admin-switch-track" aria-hidden="true"></span>
-            </span>
-          </label>
-          <div>
-            <label class="field-label-sm" for="rel-url">APK Download URL (HTTPS)</label>
-            <input id="rel-url" class="field-input-sm" type="url" maxlength="600" placeholder="https://example.com/abyssinia-keyboard.apk" value="${escapeHtml(state.release.apkUrl)}" />
-          </div>
-          <div class="admin-grid-2">
-            <div>
-              <label class="field-label-sm" for="rel-version">Version</label>
-              <input id="rel-version" class="field-input-sm" type="text" maxlength="40" placeholder="1.0.0" value="${escapeHtml(state.release.version)}" />
-            </div>
-            <div>
-              <label class="field-label-sm" for="rel-size">File size (optional)</label>
-              <input id="rel-size" class="field-input-sm" type="text" maxlength="40" placeholder="14 MB" value="${escapeHtml(state.release.sizeMB)}" />
-            </div>
-          </div>
-          <div>
-            <label class="field-label-sm" for="rel-android">Minimum Android (optional)</label>
-            <input id="rel-android" class="field-input-sm" type="text" maxlength="40" placeholder="Android 8.0+" value="${escapeHtml(state.release.minAndroid)}" />
-          </div>
-        </div>
-
-        <div id="admin-apk-live-preview" class="admin-preview-panel">
-          ${renderApkLivePreviewHtml()}
-        </div>
-      </div>
-    </div>
-  `;
+  return el(
+    'div',
+    { role: 'tabpanel' },
+    el(
+      'div',
+      { className: 'admin-pane-head' },
+      el('h2', { className: 'admin-pane-title' }, 'APK Release'),
+      el('span', { className: 'admin-pane-count' }, enabled ? 'Active on live site' : 'Paused on live site')
+    ),
+    el(
+      'div',
+      { className: 'admin-split' },
+      el(
+        'div',
+        { className: 'form-stack' },
+        el(
+          'label',
+          { className: 'admin-switch-row', htmlFor: 'rel-enabled' },
+          el(
+            'div',
+            null,
+            el('div', { className: 'admin-switch-title' }, 'Public APK Downloads'),
+            el(
+              'div',
+              { className: `admin-switch-state ${enabled ? '' : 'is-paused'}` },
+              enabled ? 'Enabled' : 'Paused'
+            )
+          ),
+          el(
+            'span',
+            { className: 'admin-switch-control' },
+            el('input', { id: 'rel-enabled', type: 'checkbox', checked: enabled }),
+            el('span', { className: 'admin-switch-track', 'aria-hidden': 'true' })
+          )
+        ),
+        el(
+          'div',
+          null,
+          el('label', { className: 'field-label-sm', htmlFor: 'rel-url' }, 'APK Download URL (HTTPS only)'),
+          el('input', {
+            id: 'rel-url',
+            className: 'field-input-sm',
+            type: 'url',
+            maxlength: '600',
+            placeholder: 'https://example.com/abyssinia-keyboard.apk',
+            value: state.release.apkUrl,
+          })
+        ),
+        el(
+          'div',
+          { className: 'admin-grid-2' },
+          el(
+            'div',
+            null,
+            el('label', { className: 'field-label-sm', htmlFor: 'rel-version' }, 'Version'),
+            el('input', {
+              id: 'rel-version',
+              className: 'field-input-sm',
+              type: 'text',
+              maxlength: '40',
+              placeholder: '1.0.0',
+              value: state.release.version,
+            })
+          ),
+          el(
+            'div',
+            null,
+            el('label', { className: 'field-label-sm', htmlFor: 'rel-size' }, 'File size (optional)'),
+            el('input', {
+              id: 'rel-size',
+              className: 'field-input-sm',
+              type: 'text',
+              maxlength: '40',
+              placeholder: '14 MB',
+              value: state.release.sizeMB,
+            })
+          )
+        ),
+        el(
+          'div',
+          null,
+          el('label', { className: 'field-label-sm', htmlFor: 'rel-android' }, 'Minimum Android (optional)'),
+          el('input', {
+            id: 'rel-android',
+            className: 'field-input-sm',
+            type: 'text',
+            maxlength: '40',
+            placeholder: 'Android 8.0+',
+            value: state.release.minAndroid,
+          })
+        )
+      ),
+      el('div', { id: 'admin-apk-live-preview', className: 'admin-preview-panel' }, renderApkLivePreviewNodes())
+    )
+  );
 }
 
 function renderAdminFeaturesTab() {
   const list = state.content.featuresList || [];
-  return `
-    <div role="tabpanel">
-      <div class="admin-pane-head">
-        <div style="display: flex; align-items: baseline; gap: 12px;">
-          <h2 class="admin-pane-title">Features</h2>
-          <span class="admin-pane-count">${list.length} of 12</span>
-        </div>
-        <button type="button" id="add-feature-btn" class="admin-btn-sm is-primary">
-          ${ICONS.plus}
-          <span>Add feature</span>
-        </button>
-      </div>
-
-      ${
-        list.length === 0
-          ? `<div class="admin-empty-box">
-              <div>No feature cards configured yet.</div>
-              <button type="button" id="add-first-feature-btn" class="admin-btn-sm is-primary">Add first feature</button>
-            </div>`
-          : `<div class="admin-list" id="admin-features-editor">
-              ${list
-                .map((feat, idx, arr) => {
-                  const chipClass =
-                    feat.accent === 'gold' ? 'is-gold' : feat.accent === 'red' ? 'is-red' : '';
-                  const isVisible = feat.visible !== false;
-                  const isExpanded = state.expandedFeatureIdx === idx;
-                  return `
-                    <div class="admin-list-item ${isVisible ? '' : 'is-hidden-row'}" data-feat-idx="${idx}">
-                      <div class="admin-list-row">
-                        <button type="button" class="admin-list-row-main" data-feat-expand="${idx}" aria-expanded="${isExpanded ? 'true' : 'false'}">
-                          <span class="admin-glyph-chip ${chipClass}" data-feat-preview-glyph="${idx}">${escapeHtml(feat.glyph || 'ሀ')}</span>
-                          <span class="admin-row-text">
-                            <span class="admin-row-title" data-feat-preview-title="${idx}">${escapeHtml(feat.title || 'Untitled feature')}</span>
-                            <span class="admin-row-sub" data-feat-preview-text="${idx}">${isVisible ? '' : '[Hidden] '}${escapeHtml(feat.text || 'No description')}</span>
-                          </span>
-                        </button>
-                        <div class="admin-item-actions">
-                          <button type="button" class="admin-icon-btn" data-feat-up="${idx}" ${idx === 0 ? 'disabled' : ''} aria-label="Move up" title="Move up">${ICONS.up}</button>
-                          <button type="button" class="admin-icon-btn" data-feat-down="${idx}" ${idx === arr.length - 1 ? 'disabled' : ''} aria-label="Move down" title="Move down">${ICONS.down}</button>
-                          <button type="button" class="admin-icon-btn ${isVisible ? 'is-on' : ''}" data-feat-toggle="${idx}" aria-label="${isVisible ? 'Hide feature' : 'Show feature'}" title="${isVisible ? 'Visible on site' : 'Hidden on site'}">
-                            ${isVisible ? ICONS.eye : ICONS.eyeOff}
-                          </button>
-                          <button type="button" class="admin-icon-btn is-danger" data-feat-del="${idx}" aria-label="Delete feature" title="Delete">${ICONS.trash}</button>
-                          <button type="button" class="admin-icon-btn ${isExpanded ? 'is-on' : ''}" data-feat-expand="${idx}" aria-label="${isExpanded ? 'Collapse' : 'Edit'}" title="${isExpanded ? 'Collapse' : 'Edit'}">
-                            ${isExpanded ? ICONS.up : ICONS.down}
-                          </button>
-                        </div>
-                      </div>
-                      ${
-                        isExpanded
-                          ? `<div class="admin-row-drawer">
-                              <div class="admin-grid-2">
-                                <div>
-                                  <label class="field-label-sm" for="feat-title-${idx}">Title</label>
-                                  <input id="feat-title-${idx}" class="field-input-sm" type="text" maxlength="120" value="${escapeHtml(feat.title)}" data-feat-field="title" data-idx="${idx}" />
-                                </div>
-                                <div class="admin-grid-2">
-                                  <div>
-                                    <label class="field-label-sm" for="feat-glyph-${idx}">Fidel badge</label>
-                                    <input id="feat-glyph-${idx}" class="field-input-sm" type="text" maxlength="16" value="${escapeHtml(feat.glyph)}" data-feat-field="glyph" data-idx="${idx}" />
-                                  </div>
-                                  <div>
-                                    <label class="field-label-sm" for="feat-accent-${idx}">Accent</label>
-                                    <select id="feat-accent-${idx}" class="field-select-sm" data-feat-field="accent" data-idx="${idx}">
-                                      <option value="green" ${feat.accent === 'green' ? 'selected' : ''}>Green</option>
-                                      <option value="gold" ${feat.accent === 'gold' ? 'selected' : ''}>Gold</option>
-                                      <option value="red" ${feat.accent === 'red' ? 'selected' : ''}>Red</option>
-                                    </select>
-                                  </div>
-                                </div>
-                              </div>
-                              <div>
-                                <label class="field-label-sm" for="feat-text-${idx}">Description</label>
-                                <textarea id="feat-text-${idx}" class="field-textarea-sm" maxlength="400" data-feat-field="text" data-idx="${idx}">${escapeHtml(feat.text)}</textarea>
-                              </div>
-                            </div>`
-                          : ''
-                      }
-                    </div>
-                  `;
-                })
-                .join('')}
-            </div>`
-      }
-    </div>
-  `;
+  return el(
+    'div',
+    { role: 'tabpanel' },
+    el(
+      'div',
+      { className: 'admin-pane-head' },
+      el(
+        'div',
+        { style: { display: 'flex', alignItems: 'baseline', gap: '12px' } },
+        el('h2', { className: 'admin-pane-title' }, 'Features'),
+        el('span', { className: 'admin-pane-count' }, `${list.length} of 12`)
+      ),
+      el(
+        'button',
+        { type: 'button', id: 'add-feature-btn', className: 'admin-btn-sm is-primary' },
+        createSvgIcon('plus'),
+        el('span', null, 'Add feature')
+      )
+    ),
+    list.length === 0
+      ? el(
+          'div',
+          { className: 'admin-empty-box' },
+          el('div', null, 'No feature cards configured yet.'),
+          el(
+            'button',
+            { type: 'button', id: 'add-first-feature-btn', className: 'admin-btn-sm is-primary' },
+            'Add first feature'
+          )
+        )
+      : el(
+          'div',
+          { className: 'admin-list', id: 'admin-features-editor' },
+          list.map((feat, idx, arr) => {
+            const chipClass =
+              feat.accent === 'gold' ? 'is-gold' : feat.accent === 'red' ? 'is-red' : '';
+            const isVisible = feat.visible !== false;
+            const isExpanded = state.expandedFeatureIdx === idx;
+            return el(
+              'div',
+              {
+                className: `admin-list-item ${isVisible ? '' : 'is-hidden-row'}`,
+                'data-feat-idx': idx,
+              },
+              el(
+                'div',
+                { className: 'admin-list-row' },
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'admin-list-row-main',
+                    'data-feat-expand': idx,
+                    'aria-expanded': isExpanded ? 'true' : 'false',
+                  },
+                  el(
+                    'span',
+                    { className: `admin-glyph-chip ${chipClass}`, 'data-feat-preview-glyph': idx },
+                    feat.glyph || 'ሀ'
+                  ),
+                  el(
+                    'span',
+                    { className: 'admin-row-text' },
+                    el(
+                      'span',
+                      { className: 'admin-row-title', 'data-feat-preview-title': idx },
+                      feat.title || 'Untitled feature'
+                    ),
+                    el(
+                      'span',
+                      { className: 'admin-row-sub', 'data-feat-preview-text': idx },
+                      `${isVisible ? '' : '[Hidden] '}${feat.text || 'No description'}`
+                    )
+                  )
+                ),
+                el(
+                  'div',
+                  { className: 'admin-item-actions' },
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'admin-icon-btn',
+                      'data-feat-up': idx,
+                      disabled: idx === 0,
+                      'aria-label': 'Move up',
+                      title: 'Move up',
+                    },
+                    createSvgIcon('up')
+                  ),
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'admin-icon-btn',
+                      'data-feat-down': idx,
+                      disabled: idx === arr.length - 1,
+                      'aria-label': 'Move down',
+                      title: 'Move down',
+                    },
+                    createSvgIcon('down')
+                  ),
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: `admin-icon-btn ${isVisible ? 'is-on' : ''}`,
+                      'data-feat-toggle': idx,
+                      'aria-label': isVisible ? 'Hide feature' : 'Show feature',
+                      title: isVisible ? 'Visible on site' : 'Hidden on site',
+                    },
+                    createSvgIcon(isVisible ? 'eye' : 'eyeOff')
+                  ),
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'admin-icon-btn is-danger',
+                      'data-feat-del': idx,
+                      'aria-label': 'Delete feature',
+                      title: 'Delete',
+                    },
+                    createSvgIcon('trash')
+                  ),
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: `admin-icon-btn ${isExpanded ? 'is-on' : ''}`,
+                      'data-feat-expand': idx,
+                      'aria-label': isExpanded ? 'Collapse' : 'Edit',
+                      title: isExpanded ? 'Collapse' : 'Edit',
+                    },
+                    createSvgIcon(isExpanded ? 'up' : 'down')
+                  )
+                )
+              ),
+              isExpanded
+                ? el(
+                    'div',
+                    { className: 'admin-row-drawer' },
+                    el(
+                      'div',
+                      { className: 'admin-grid-2' },
+                      el(
+                        'div',
+                        null,
+                        el('label', { className: 'field-label-sm', htmlFor: `feat-title-${idx}` }, 'Title'),
+                        el('input', {
+                          id: `feat-title-${idx}`,
+                          className: 'field-input-sm',
+                          type: 'text',
+                          maxlength: '120',
+                          value: feat.title,
+                          'data-feat-field': 'title',
+                          'data-idx': idx,
+                        })
+                      ),
+                      el(
+                        'div',
+                        { className: 'admin-grid-2' },
+                        el(
+                          'div',
+                          null,
+                          el('label', { className: 'field-label-sm', htmlFor: `feat-glyph-${idx}` }, 'Fidel badge'),
+                          el('input', {
+                            id: `feat-glyph-${idx}`,
+                            className: 'field-input-sm',
+                            type: 'text',
+                            maxlength: '16',
+                            value: feat.glyph,
+                            'data-feat-field': 'glyph',
+                            'data-idx': idx,
+                          })
+                        ),
+                        el(
+                          'div',
+                          null,
+                          el('label', { className: 'field-label-sm', htmlFor: `feat-accent-${idx}` }, 'Accent'),
+                          el(
+                            'select',
+                            {
+                              id: `feat-accent-${idx}`,
+                              className: 'field-select-sm',
+                              'data-feat-field': 'accent',
+                              'data-idx': idx,
+                            },
+                            el('option', { value: 'green', selected: feat.accent === 'green' }, 'Green'),
+                            el('option', { value: 'gold', selected: feat.accent === 'gold' }, 'Gold'),
+                            el('option', { value: 'red', selected: feat.accent === 'red' }, 'Red')
+                          )
+                        )
+                      )
+                    ),
+                    el(
+                      'div',
+                      null,
+                      el('label', { className: 'field-label-sm', htmlFor: `feat-text-${idx}` }, 'Description'),
+                      el('textarea', {
+                        id: `feat-text-${idx}`,
+                        className: 'field-textarea-sm',
+                        maxlength: '400',
+                        value: feat.text,
+                        'data-feat-field': 'text',
+                        'data-idx': idx,
+                      })
+                    )
+                  )
+                : null
+            );
+          })
+        )
+  );
 }
 
-function renderThemeMiniPreviewInner(theme) {
-  if (theme.previewImage) {
-    return `<img src="${escapeHtml(theme.previewImage)}" alt="${escapeHtml(theme.name)}" style="width: 100%; height: 92px; object-fit: cover; border-radius: 10px; display: block;" />`;
+function renderThemeMiniPreviewNodes(theme) {
+  const safePreview = sanitizeHttpsUrl(theme.previewImage);
+  if (safePreview) {
+    return [
+      el('img', {
+        src: safePreview,
+        alt: theme.name,
+        referrerpolicy: 'no-referrer',
+        style: { width: '100%', height: '92px', objectFit: 'cover', borderRadius: '10px', display: 'block' },
+      }),
+    ];
   }
-  const enterTextColor =
-    String(theme.accentColor || '').toUpperCase() === '#F2B308' ? '#0A1D16' : '#FFFFFF';
-  return `
-    <div class="admin-theme-mini-msg amharic" lang="am">${escapeHtml(theme.sampleText || 'ሰላም')}</div>
-    <div class="admin-theme-mini-keys" aria-hidden="true">
-      <div class="admin-theme-mini-key" style="background: ${escapeHtml(theme.keyBgColor)}; color: ${escapeHtml(theme.keyTextColor)};">ሀ</div>
-      <div class="admin-theme-mini-key" style="background: ${escapeHtml(theme.keyBgColor)}; color: ${escapeHtml(theme.keyTextColor)};">ለ</div>
-      <div class="admin-theme-mini-key" style="background: ${escapeHtml(theme.keyBgColor)}; color: ${escapeHtml(theme.keyTextColor)};">መ</div>
-      <div class="admin-theme-mini-key" style="background: ${escapeHtml(theme.accentColor)}; color: ${enterTextColor};">እሺ</div>
-    </div>
-  `;
+
+  const keyBg = sanitizeHexColor(theme.keyBgColor, '#12583F');
+  const keyText = sanitizeHexColor(theme.keyTextColor, '#FFFFFF');
+  const accent = sanitizeHexColor(theme.accentColor, '#F2B308');
+  const enterTextColor = accent.toUpperCase() === '#F2B308' ? '#0A1D16' : '#FFFFFF';
+
+  const makeMiniKey = (label, isAccent = false) =>
+    el(
+      'div',
+      {
+        className: 'admin-theme-mini-key',
+        style: {
+          background: isAccent ? accent : keyBg,
+          color: isAccent ? enterTextColor : keyText,
+        },
+      },
+      label
+    );
+
+  return [
+    el('div', { className: 'admin-theme-mini-msg amharic', lang: 'am' }, theme.sampleText || 'ሰላም'),
+    el(
+      'div',
+      { className: 'admin-theme-mini-keys', 'aria-hidden': 'true' },
+      makeMiniKey('ሀ'),
+      makeMiniKey('ለ'),
+      makeMiniKey('መ'),
+      makeMiniKey('እሺ', true)
+    ),
+  ];
 }
 
 function renderAdminThemesTab() {
-  return `
-    <div role="tabpanel">
-      <div class="admin-pane-head">
-        <div style="display: flex; align-items: baseline; gap: 12px;">
-          <h2 class="admin-pane-title">Themes &amp; Media</h2>
-          <span class="admin-pane-count">${state.shots.themes.length} of 8 themes</span>
-        </div>
-        <button type="button" id="add-theme-btn" class="admin-btn-sm is-primary">
-          ${ICONS.plus}
-          <span>Add theme</span>
-        </button>
-      </div>
+  const safeHeroImage = sanitizeHttpsUrl(state.shots.heroImage);
+  const safeShots = (state.shots.images || [])
+    .map((url) => sanitizeHttpsUrl(url))
+    .filter(Boolean);
 
-      <div class="admin-theme-grid">
-        ${state.shots.themes
-          .map(
-            (theme, idx) => `
-          <div class="admin-theme-card">
-            <div class="admin-theme-mini-kbd" data-theme-preview="${idx}" style="background: ${escapeHtml(theme.bgColor)};">
-              ${renderThemeMiniPreviewInner(theme)}
-            </div>
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
-              <strong style="font-size: 15px;" data-theme-preview-name="${idx}">${escapeHtml(theme.name)}</strong>
-              <button type="button" class="admin-icon-btn is-danger" data-theme-del="${idx}" aria-label="Remove theme" title="Remove">${ICONS.trash}</button>
-            </div>
-            <div class="admin-grid-2">
-              <div>
-                <label class="field-label-sm" for="theme-name-${idx}">Name</label>
-                <input id="theme-name-${idx}" class="field-input-sm" type="text" maxlength="60" value="${escapeHtml(theme.name)}" data-theme-field="name" data-idx="${idx}" />
-              </div>
-              <div>
-                <label class="field-label-sm" for="theme-sample-${idx}">Preview text</label>
-                <input id="theme-sample-${idx}" class="field-input-sm" type="text" maxlength="120" value="${escapeHtml(theme.sampleText)}" data-theme-field="sampleText" data-idx="${idx}" />
-              </div>
-            </div>
-            <div class="color-grid">
-              <label class="color-field">
-                <input type="color" value="${escapeHtml(theme.bgColor)}" data-theme-field="bgColor" data-idx="${idx}" />
-                <span>Screen</span>
-              </label>
-              <label class="color-field">
-                <input type="color" value="${escapeHtml(theme.keyBgColor)}" data-theme-field="keyBgColor" data-idx="${idx}" />
-                <span>Keys</span>
-              </label>
-              <label class="color-field">
-                <input type="color" value="${escapeHtml(theme.keyTextColor)}" data-theme-field="keyTextColor" data-idx="${idx}" />
-                <span>Text</span>
-              </label>
-              <label class="color-field">
-                <input type="color" value="${escapeHtml(theme.accentColor)}" data-theme-field="accentColor" data-idx="${idx}" />
-                <span>Enter</span>
-              </label>
-            </div>
-            <div>
-              <label class="field-label-sm" for="theme-img-url-${idx}">Custom image URL (optional)</label>
-              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                <input id="theme-img-url-${idx}" class="field-input-sm" style="flex: 1 1 140px;" type="text" placeholder="Leave blank for live keyboard colors" value="${escapeHtml(theme.previewImage)}" data-theme-field="previewImage" data-idx="${idx}" />
-                <label class="admin-btn-sm" style="cursor: pointer;">
-                  <span>Upload</span>
-                  <input type="file" accept="image/*" data-theme-file="${idx}" hidden />
-                </label>
-              </div>
-            </div>
-          </div>
-        `
+  return el(
+    'div',
+    { role: 'tabpanel' },
+    el(
+      'div',
+      { className: 'admin-pane-head' },
+      el(
+        'div',
+        { style: { display: 'flex', alignItems: 'baseline', gap: '12px' } },
+        el('h2', { className: 'admin-pane-title' }, 'Themes & Media'),
+        el('span', { className: 'admin-pane-count' }, `${state.shots.themes.length} of 8 themes`)
+      ),
+      el(
+        'button',
+        { type: 'button', id: 'add-theme-btn', className: 'admin-btn-sm is-primary' },
+        createSvgIcon('plus'),
+        el('span', null, 'Add theme')
+      )
+    ),
+    el(
+      'div',
+      { className: 'admin-theme-grid' },
+      state.shots.themes.map((theme, idx) => {
+        const bgColor = sanitizeHexColor(theme.bgColor, '#EBF0E8');
+        const keyBgColor = sanitizeHexColor(theme.keyBgColor, '#12583F');
+        const keyTextColor = sanitizeHexColor(theme.keyTextColor, '#FFFFFF');
+        const accentColor = sanitizeHexColor(theme.accentColor, '#F2B308');
+
+        return el(
+          'div',
+          { className: 'admin-theme-card' },
+          el(
+            'div',
+            {
+              className: 'admin-theme-mini-kbd',
+              'data-theme-preview': idx,
+              style: { background: bgColor },
+            },
+            renderThemeMiniPreviewNodes(theme)
+          ),
+          el(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' } },
+            el('strong', { style: { fontSize: '15px' }, 'data-theme-preview-name': idx }, theme.name),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'admin-icon-btn is-danger',
+                'data-theme-del': idx,
+                'aria-label': 'Remove theme',
+                title: 'Remove',
+              },
+              createSvgIcon('trash')
+            )
+          ),
+          el(
+            'div',
+            { className: 'admin-grid-2' },
+            el(
+              'div',
+              null,
+              el('label', { className: 'field-label-sm', htmlFor: `theme-name-${idx}` }, 'Name'),
+              el('input', {
+                id: `theme-name-${idx}`,
+                className: 'field-input-sm',
+                type: 'text',
+                maxlength: '60',
+                value: theme.name,
+                'data-theme-field': 'name',
+                'data-idx': idx,
+              })
+            ),
+            el(
+              'div',
+              null,
+              el('label', { className: 'field-label-sm', htmlFor: `theme-sample-${idx}` }, 'Preview text'),
+              el('input', {
+                id: `theme-sample-${idx}`,
+                className: 'field-input-sm',
+                type: 'text',
+                maxlength: '120',
+                value: theme.sampleText,
+                'data-theme-field': 'sampleText',
+                'data-idx': idx,
+              })
+            )
+          ),
+          el(
+            'div',
+            { className: 'color-grid' },
+            el(
+              'label',
+              { className: 'color-field' },
+              el('input', { type: 'color', value: bgColor, 'data-theme-field': 'bgColor', 'data-idx': idx }),
+              el('span', null, 'Screen')
+            ),
+            el(
+              'label',
+              { className: 'color-field' },
+              el('input', { type: 'color', value: keyBgColor, 'data-theme-field': 'keyBgColor', 'data-idx': idx }),
+              el('span', null, 'Keys')
+            ),
+            el(
+              'label',
+              { className: 'color-field' },
+              el('input', { type: 'color', value: keyTextColor, 'data-theme-field': 'keyTextColor', 'data-idx': idx }),
+              el('span', null, 'Text')
+            ),
+            el(
+              'label',
+              { className: 'color-field' },
+              el('input', { type: 'color', value: accentColor, 'data-theme-field': 'accentColor', 'data-idx': idx }),
+              el('span', null, 'Enter')
+            )
+          ),
+          el(
+            'div',
+            null,
+            el(
+              'label',
+              { className: 'field-label-sm', htmlFor: `theme-img-url-${idx}` },
+              'Custom HTTPS image URL (optional)'
+            ),
+            el('input', {
+              id: `theme-img-url-${idx}`,
+              className: 'field-input-sm',
+              type: 'url',
+              maxlength: '600',
+              placeholder: 'https://example.com/theme-preview.png (blank = live colors)',
+              value: theme.previewImage,
+              'data-theme-field': 'previewImage',
+              'data-idx': idx,
+            })
           )
-          .join('')}
-      </div>
-
-      <div class="admin-media-section">
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
-          <h3 class="admin-settings-heading">Hero Preview Image</h3>
-          ${
-            state.shots.heroImage
-              ? `<button type="button" id="clear-hero-image-btn" class="admin-icon-btn is-danger" aria-label="Clear hero image" title="Clear">${ICONS.trash}<span>Clear</span></button>`
-              : ''
-          }
-        </div>
-        <div class="admin-hero-row">
-          ${
-            state.shots.heroImage
-              ? `<img src="${escapeHtml(state.shots.heroImage)}" alt="Hero preview" class="admin-hero-thumb" />`
-              : ''
-          }
-          <input id="hero-image-url" class="field-input-sm" style="flex: 1 1 220px;" type="text" placeholder="Paste HTTPS image URL or upload file" value="${escapeHtml(state.shots.heroImage)}" />
-          <label class="admin-btn-sm" style="cursor: pointer;">
-            <span>Upload</span>
-            <input id="hero-image-file" type="file" accept="image/*" hidden />
-          </label>
-        </div>
-      </div>
-
-      <div class="admin-media-section">
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
-          <div style="display: flex; align-items: baseline; gap: 10px;">
-            <h3 class="admin-settings-heading">Gallery Screenshots</h3>
-            <span class="admin-pane-count">${state.shots.images.length} of 8</span>
-          </div>
-          <label class="admin-btn-sm is-primary" style="cursor: pointer;">
-            ${ICONS.plus}
-            <span>Upload screenshots</span>
-            <input id="shot-upload-input" type="file" accept="image/*" multiple hidden />
-          </label>
-        </div>
-        ${
-          state.shots.images.length > 0
-            ? `<div class="admin-shots-list">
-                ${state.shots.images
-                  .map(
-                    (src, idx) => `
-                  <div class="admin-shot-item">
-                    <img src="${escapeHtml(src)}" alt="Screenshot ${idx + 1}" />
-                    <button type="button" class="admin-icon-btn is-danger" style="width: 100%;" data-remove-shot="${idx}">
-                      ${ICONS.trash}
-                      <span>Remove</span>
-                    </button>
-                  </div>`
-                  )
-                  .join('')}
-              </div>`
-            : `<div class="admin-empty-box">
-                <div>No gallery screenshots uploaded yet. Upload up to 8 phone previews to display them above the theme gallery.</div>
-              </div>`
-        }
-      </div>
-    </div>
-  `;
+        );
+      })
+    ),
+    el(
+      'div',
+      { className: 'admin-media-section' },
+      el(
+        'div',
+        { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' } },
+        el('h3', { className: 'admin-settings-heading' }, 'Hero Preview Image (HTTPS)'),
+        state.shots.heroImage
+          ? el(
+              'button',
+              {
+                type: 'button',
+                id: 'clear-hero-image-btn',
+                className: 'admin-icon-btn is-danger',
+                'aria-label': 'Clear hero image',
+                title: 'Clear',
+              },
+              createSvgIcon('trash'),
+              el('span', null, 'Clear')
+            )
+          : null
+      ),
+      el(
+        'div',
+        { className: 'admin-hero-row' },
+        safeHeroImage
+          ? el('img', {
+              src: safeHeroImage,
+              alt: 'Hero preview',
+              className: 'admin-hero-thumb',
+              referrerpolicy: 'no-referrer',
+            })
+          : null,
+        el('input', {
+          id: 'hero-image-url',
+          className: 'field-input-sm',
+          style: { flex: '1 1 220px' },
+          type: 'url',
+          maxlength: '600',
+          placeholder: 'https://example.com/hero-preview.png',
+          value: state.shots.heroImage,
+        })
+      )
+    ),
+    el(
+      'div',
+      { className: 'admin-media-section' },
+      el(
+        'div',
+        { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' } },
+        el(
+          'div',
+          { style: { display: 'flex', alignItems: 'baseline', gap: '10px' } },
+          el('h3', { className: 'admin-settings-heading' }, 'Gallery Screenshots (HTTPS)'),
+          el('span', { className: 'admin-pane-count' }, `${safeShots.length} of 8`)
+        ),
+        el(
+          'div',
+          { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', flex: '1 1 280px', maxWidth: '480px' } },
+          el('input', {
+            id: 'shot-url-input',
+            className: 'field-input-sm',
+            style: { flex: '1 1 200px' },
+            type: 'url',
+            maxlength: '600',
+            placeholder: 'https://example.com/screenshot.png',
+          }),
+          el(
+            'button',
+            { type: 'button', id: 'add-shot-url-btn', className: 'admin-btn-sm is-primary' },
+            createSvgIcon('plus'),
+            el('span', null, 'Add screenshot')
+          )
+        )
+      ),
+      safeShots.length > 0
+        ? el(
+            'div',
+            { className: 'admin-shots-list' },
+            safeShots.map((src, idx) =>
+              el(
+                'div',
+                { className: 'admin-shot-item' },
+                el('img', {
+                  src,
+                  alt: `Screenshot ${idx + 1}`,
+                  referrerpolicy: 'no-referrer',
+                }),
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'admin-icon-btn is-danger',
+                    style: { width: '100%' },
+                    'data-remove-shot': idx,
+                  },
+                  createSvgIcon('trash'),
+                  el('span', null, 'Remove')
+                )
+              )
+            )
+          )
+        : el(
+            'div',
+            { className: 'admin-empty-box' },
+            el(
+              'div',
+              null,
+              'No gallery screenshots added yet. Add up to 8 HTTPS image URLs to display above the theme gallery.'
+            )
+          )
+    )
+  );
 }
 
 function renderAdminSettingsTab() {
-  return `
-    <div role="tabpanel">
-      <div class="admin-pane-head">
-        <h2 class="admin-pane-title">Site Copy &amp; Legal</h2>
-      </div>
-
-      <div class="admin-settings-group">
-        <h3 class="admin-settings-heading">Landing Page Copy</h3>
-        <div>
-          <label class="field-label-sm" for="cnt-headline">Hero headline</label>
-          <input id="cnt-headline" class="field-input-sm" type="text" maxlength="180" value="${escapeHtml(state.content.heroHeadline)}" />
-        </div>
-        <div>
-          <label class="field-label-sm" for="cnt-hero-text">Hero subtitle</label>
-          <textarea id="cnt-hero-text" class="field-textarea-sm" maxlength="600">${escapeHtml(state.content.heroText)}</textarea>
-        </div>
-        <div class="admin-grid-2">
-          <div>
-            <label class="field-label-sm" for="cnt-install-headline">Bottom install headline</label>
-            <input id="cnt-install-headline" class="field-input-sm" type="text" maxlength="180" value="${escapeHtml(state.content.installHeadline)}" />
-          </div>
-          <div>
-            <label class="field-label-sm" for="cnt-install-text">Bottom install instructions</label>
-            <input id="cnt-install-text" class="field-input-sm" type="text" maxlength="500" value="${escapeHtml(state.content.installText)}" />
-          </div>
-        </div>
-      </div>
-
-      <div class="admin-settings-group">
-        <h3 class="admin-settings-heading">About &amp; Support</h3>
-        <div>
-          <label class="field-label-sm" for="cnt-email">Contact email</label>
-          <input id="cnt-email" class="field-input-sm" type="email" maxlength="150" value="${escapeHtml(state.content.contactEmail)}" />
-        </div>
-        <div>
-          <label class="field-label-sm" for="cnt-about">About page (# heading, - bullet item)</label>
-          <textarea id="cnt-about" class="field-textarea-sm" style="min-height: 130px;" maxlength="5000">${escapeHtml(state.content.aboutText)}</textarea>
-        </div>
-      </div>
-
-      <div class="admin-settings-group">
-        <h3 class="admin-settings-heading">Privacy Policy</h3>
-        <div>
-          <label class="field-label-sm" for="cnt-privacy">Privacy policy (# heading, - bullet item)</label>
-          <textarea id="cnt-privacy" class="field-textarea-sm" style="min-height: 200px;" maxlength="15000">${escapeHtml(state.content.privacyText)}</textarea>
-        </div>
-      </div>
-    </div>
-  `;
+  return el(
+    'div',
+    { role: 'tabpanel' },
+    el(
+      'div',
+      { className: 'admin-pane-head' },
+      el('h2', { className: 'admin-pane-title' }, 'Site Copy & Legal')
+    ),
+    el(
+      'div',
+      { className: 'admin-settings-group' },
+      el('h3', { className: 'admin-settings-heading' }, 'Landing Page Copy'),
+      el(
+        'div',
+        null,
+        el('label', { className: 'field-label-sm', htmlFor: 'cnt-headline' }, 'Hero headline'),
+        el('input', {
+          id: 'cnt-headline',
+          className: 'field-input-sm',
+          type: 'text',
+          maxlength: '180',
+          value: state.content.heroHeadline,
+        })
+      ),
+      el(
+        'div',
+        null,
+        el('label', { className: 'field-label-sm', htmlFor: 'cnt-hero-text' }, 'Hero subtitle'),
+        el('textarea', {
+          id: 'cnt-hero-text',
+          className: 'field-textarea-sm',
+          maxlength: '600',
+          value: state.content.heroText,
+        })
+      ),
+      el(
+        'div',
+        { className: 'admin-grid-2' },
+        el(
+          'div',
+          null,
+          el('label', { className: 'field-label-sm', htmlFor: 'cnt-install-headline' }, 'Bottom install headline'),
+          el('input', {
+            id: 'cnt-install-headline',
+            className: 'field-input-sm',
+            type: 'text',
+            maxlength: '180',
+            value: state.content.installHeadline,
+          })
+        ),
+        el(
+          'div',
+          null,
+          el('label', { className: 'field-label-sm', htmlFor: 'cnt-install-text' }, 'Bottom install instructions'),
+          el('input', {
+            id: 'cnt-install-text',
+            className: 'field-input-sm',
+            type: 'text',
+            maxlength: '500',
+            value: state.content.installText,
+          })
+        )
+      )
+    ),
+    el(
+      'div',
+      { className: 'admin-settings-group' },
+      el('h3', { className: 'admin-settings-heading' }, 'About & Support'),
+      el(
+        'div',
+        null,
+        el('label', { className: 'field-label-sm', htmlFor: 'cnt-email' }, 'Contact email'),
+        el('input', {
+          id: 'cnt-email',
+          className: 'field-input-sm',
+          type: 'email',
+          maxlength: '150',
+          value: state.content.contactEmail,
+        })
+      ),
+      el(
+        'div',
+        null,
+        el('label', { className: 'field-label-sm', htmlFor: 'cnt-about' }, 'About page (# heading, - bullet item)'),
+        el('textarea', {
+          id: 'cnt-about',
+          className: 'field-textarea-sm',
+          style: { minHeight: '130px' },
+          maxlength: '5000',
+          value: state.content.aboutText,
+        })
+      )
+    ),
+    el(
+      'div',
+      { className: 'admin-settings-group' },
+      el('h3', { className: 'admin-settings-heading' }, 'Privacy Policy'),
+      el(
+        'div',
+        null,
+        el('label', { className: 'field-label-sm', htmlFor: 'cnt-privacy' }, 'Privacy policy (# heading, - bullet item)'),
+        el('textarea', {
+          id: 'cnt-privacy',
+          className: 'field-textarea-sm',
+          style: { minHeight: '200px' },
+          maxlength: '15000',
+          value: state.content.privacyText,
+        })
+      )
+    )
+  );
 }
 
 function renderAdminPage() {
   if (!state.authReady) {
-    return `
-      <section class="page-section">
-        <div class="narrow-container">
-          <div class="page-card">Checking administrator session...</div>
-        </div>
-      </section>
-    `;
+    return el(
+      'section',
+      { className: 'page-section' },
+      el(
+        'div',
+        { className: 'narrow-container' },
+        el('div', { className: 'page-card' }, 'Checking administrator session...')
+      )
+    );
   }
 
-  if (!state.user) {
-    return `
-      <section class="page-section">
-        <div class="narrow-container">
-          ${renderToast()}
-          <article class="page-card">
-            <h1 class="page-title">Admin sign in</h1>
-            <div class="form-stack">
-              <button type="button" id="admin-google-signin" class="btn-download" ${state.signingIn ? 'disabled aria-disabled="true"' : ''}>
-                ${state.signingIn ? 'Signing in...' : 'Sign in with Google'}
-              </button>
-              <hr class="admin-divider" />
-              <form id="admin-login-form" class="form-stack">
-                <div class="admin-grid-2">
-                  <div>
-                    <label class="field-label-sm" for="admin-login-email">Email</label>
-                    <input id="admin-login-email" class="field-input-sm" type="email" required autocomplete="email" placeholder="abyssiniakeyboard@gmail.com" ${state.signingIn ? 'disabled' : ''} />
-                  </div>
-                  <div>
-                    <label class="field-label-sm" for="admin-login-password">Password</label>
-                    <input id="admin-login-password" class="field-input-sm" type="password" required autocomplete="current-password" ${state.signingIn ? 'disabled' : ''} />
-                  </div>
-                </div>
-                <div>
-                  <button type="submit" class="btn-secondary" ${state.signingIn ? 'disabled' : ''}>
-                    ${state.signingIn ? 'Signing in...' : 'Sign in with Email'}
-                  </button>
-                </div>
-              </form>
-            </div>
-            ${renderAuthSetupGuide()}
-          </article>
-        </div>
-      </section>
-    `;
-  }
-
-  if (!isAuthorizedEmail(state.user.email)) {
-    return `
-      <section class="page-section">
-        <div class="narrow-container">
-          <article class="page-card">
-            <h1 class="page-title">Access denied</h1>
-            <p style="margin-bottom: 16px;">
-              <strong>${escapeHtml(state.user.email || 'This account')}</strong> is not an authorized administrator email.
-            </p>
-            <button type="button" id="admin-signout-btn" class="btn-secondary">Sign out</button>
-          </article>
-        </div>
-      </section>
-    `;
+  if (!state.user || !isAuthorizedEmail(state.user.email)) {
+    return el(
+      'section',
+      { className: 'page-section' },
+      el(
+        'div',
+        { className: 'narrow-container' },
+        renderToastNode(),
+        el(
+          'article',
+          { className: 'page-card' },
+          el('h1', { className: 'page-title' }, 'Admin sign in'),
+          el(
+            'div',
+            { className: 'form-stack' },
+            el(
+              'button',
+              {
+                type: 'button',
+                id: 'admin-google-signin',
+                className: 'btn-download',
+                disabled: state.signingIn,
+                'aria-disabled': state.signingIn ? 'true' : null,
+              },
+              state.signingIn ? 'Signing in...' : 'Sign in with Google'
+            ),
+            el('hr', { className: 'admin-divider' }),
+            el(
+              'form',
+              { id: 'admin-login-form', className: 'form-stack' },
+              el(
+                'div',
+                { className: 'admin-grid-2' },
+                el(
+                  'div',
+                  null,
+                  el('label', { className: 'field-label-sm', htmlFor: 'admin-login-email' }, 'Email'),
+                  el('input', {
+                    id: 'admin-login-email',
+                    className: 'field-input-sm',
+                    type: 'email',
+                    required: true,
+                    autocomplete: 'email',
+                    placeholder: 'admin@example.com',
+                    disabled: state.signingIn,
+                  })
+                ),
+                el(
+                  'div',
+                  null,
+                  el('label', { className: 'field-label-sm', htmlFor: 'admin-login-password' }, 'Password'),
+                  el('input', {
+                    id: 'admin-login-password',
+                    className: 'field-input-sm',
+                    type: 'password',
+                    required: true,
+                    autocomplete: 'current-password',
+                    disabled: state.signingIn,
+                  })
+                )
+              ),
+              el(
+                'div',
+                null,
+                el(
+                  'button',
+                  { type: 'submit', className: 'btn-secondary', disabled: state.signingIn },
+                  state.signingIn ? 'Signing in...' : 'Sign in with Email'
+                )
+              )
+            )
+          ),
+          renderAuthSetupGuideNode()
+        )
+      )
+    );
   }
 
   if (!state.user.emailVerified) {
-    return `
-      <section class="page-section">
-        <div class="narrow-container">
-          ${renderToast()}
-          <article class="page-card">
-            <h1 class="page-title">Verify admin email</h1>
-            <p style="margin-bottom: 16px;">
-              Verify <strong>${escapeHtml(state.user.email)}</strong> to enable Firestore writes.
-            </p>
-            <div style="display: flex; flex-wrap: wrap; gap: 10px;">
-              <button type="button" id="admin-verify-btn" class="btn-download">Send verification email</button>
-              <button type="button" id="admin-reload-user-btn" class="btn-secondary">I verified my email</button>
-              <button type="button" id="admin-signout-btn" class="btn-secondary">Sign out</button>
-            </div>
-          </article>
-        </div>
-      </section>
-    `;
+    return el(
+      'section',
+      { className: 'page-section' },
+      el(
+        'div',
+        { className: 'narrow-container' },
+        renderToastNode(),
+        el(
+          'article',
+          { className: 'page-card' },
+          el('h1', { className: 'page-title' }, 'Verify admin email'),
+          el(
+            'p',
+            { style: { marginBottom: '16px' } },
+            'Verify your account email to enable administrator access.'
+          ),
+          el(
+            'div',
+            { style: { display: 'flex', flexWrap: 'wrap', gap: '10px' } },
+            el('button', { type: 'button', id: 'admin-verify-btn', className: 'btn-download' }, 'Send verification email'),
+            el('button', { type: 'button', id: 'admin-reload-user-btn', className: 'btn-secondary' }, 'I verified my email'),
+            el('button', { type: 'button', id: 'admin-signout-btn', className: 'btn-secondary' }, 'Sign out')
+          )
+        )
+      )
+    );
   }
 
   const countText =
@@ -1229,165 +2095,177 @@ function renderAdminPage() {
       ? `${state.localDownloadCount.toLocaleString()} (local)`
       : state.downloadsCount.toLocaleString();
 
-  let activeTabHtml = '';
+  let activeTabNode;
   if (state.adminTab === 'features') {
-    activeTabHtml = renderAdminFeaturesTab();
+    activeTabNode = renderAdminFeaturesTab();
   } else if (state.adminTab === 'themes') {
-    activeTabHtml = renderAdminThemesTab();
+    activeTabNode = renderAdminThemesTab();
   } else if (state.adminTab === 'settings') {
-    activeTabHtml = renderAdminSettingsTab();
+    activeTabNode = renderAdminSettingsTab();
   } else {
-    activeTabHtml = renderAdminApkTab();
+    activeTabNode = renderAdminApkTab();
   }
 
-  return `
-    <section class="admin-section-wrap">
-      <div class="container">
-        ${renderToast()}
-        <div class="admin-workspace">
-          <div class="admin-header-bar">
-            <div class="admin-header-left">
-              <div class="admin-header-title-row">
-                <h1 class="admin-title-sm">Admin Console</h1>
-              </div>
-              <div class="admin-meta-line">
-                <span>${escapeHtml(state.user.email)}</span>
-                <span class="admin-meta-sep" aria-hidden="true"></span>
-                <span class="admin-sync-text ${state.isSynced ? '' : 'is-local'}">${escapeHtml(state.storageNote)}</span>
-              </div>
-            </div>
-
-            <div class="admin-header-right">
-              <div class="admin-kpi-inline">
-                <span class="admin-kpi-num">${escapeHtml(countText)}</span>
-                <span class="admin-kpi-label">downloads</span>
-              </div>
-              <span id="admin-dirty-indicator" class="admin-dirty-label" ${state.adminDirty ? '' : 'hidden'}>Unsaved changes</span>
-              <button type="button" id="admin-save-all-btn" class="btn-save-compact">Save changes</button>
-            </div>
-          </div>
-
-          <div class="admin-body">
-            <aside class="admin-sidebar" aria-label="Admin navigation">
-              <nav class="admin-nav-list" role="tablist" aria-label="Admin sections">
-                <button type="button" role="tab" class="admin-nav-btn ${state.adminTab === 'apk' ? 'is-active' : ''}" aria-selected="${state.adminTab === 'apk'}" data-admin-tab="apk">
-                  ${ICONS.pkg}
-                  <span>APK Release</span>
-                </button>
-                <button type="button" role="tab" class="admin-nav-btn ${state.adminTab === 'features' ? 'is-active' : ''}" aria-selected="${state.adminTab === 'features'}" data-admin-tab="features">
-                  ${ICONS.grid}
-                  <span>Features</span>
-                </button>
-                <button type="button" role="tab" class="admin-nav-btn ${state.adminTab === 'themes' ? 'is-active' : ''}" aria-selected="${state.adminTab === 'themes'}" data-admin-tab="themes">
-                  ${ICONS.palette}
-                  <span>Themes &amp; Media</span>
-                </button>
-                <button type="button" role="tab" class="admin-nav-btn ${state.adminTab === 'settings' ? 'is-active' : ''}" aria-selected="${state.adminTab === 'settings'}" data-admin-tab="settings">
-                  ${ICONS.fileText}
-                  <span>Site Copy &amp; Legal</span>
-                </button>
-              </nav>
-
-              <div class="admin-sidebar-footer">
-                <a href="#/" class="admin-utility-link">
-                  ${ICONS.external}
-                  <span>View live site</span>
-                </a>
-                ${
-                  state.confirmReset
-                    ? `<button type="button" id="confirm-reset-btn" class="admin-utility-link is-danger">Confirm reset</button>
-                       <button type="button" id="cancel-reset-btn" class="admin-utility-link">Cancel</button>`
-                    : `<button type="button" id="reset-defaults-btn" class="admin-utility-link">
-                         ${ICONS.reset}
-                         <span>Reset defaults</span>
-                       </button>`
-                }
-                <button type="button" id="admin-signout-btn" class="admin-utility-link is-danger">
-                  ${ICONS.signout}
-                  <span>Sign out</span>
-                </button>
-              </div>
-            </aside>
-
-            <div class="admin-main">
-              ${activeTabHtml}
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-  `;
-}
-
-function resizeImageToJpegDataUrl(file, targetWidth = 600) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read image file.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Unsupported image format.'));
-      img.onload = () => {
-        const scale = Math.min(1, targetWidth / img.width);
-        const width = Math.max(1, Math.round(img.width * scale));
-        const height = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Canvas context unavailable.'));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
-      };
-      img.src = String(reader.result);
-    };
-    reader.readAsDataURL(file);
-  });
+  return el(
+    'section',
+    { className: 'admin-section-wrap' },
+    el(
+      'div',
+      { className: 'container' },
+      renderToastNode(),
+      el(
+        'div',
+        { className: 'admin-workspace' },
+        el(
+          'div',
+          { className: 'admin-header-bar' },
+          el(
+            'div',
+            { className: 'admin-header-left' },
+            el(
+              'div',
+              { className: 'admin-header-title-row' },
+              el('h1', { className: 'admin-title-sm' }, 'Admin Console')
+            ),
+            el(
+              'div',
+              { className: 'admin-meta-line' },
+              el('span', null, state.user.email || 'Authorized Admin'),
+              el('span', { className: 'admin-meta-sep', 'aria-hidden': 'true' }),
+              el(
+                'span',
+                { className: `admin-sync-text ${state.isSynced ? '' : 'is-local'}` },
+                state.storageNote
+              )
+            )
+          ),
+          el(
+            'div',
+            { className: 'admin-header-right' },
+            el(
+              'div',
+              { className: 'admin-kpi-inline' },
+              el('span', { className: 'admin-kpi-num' }, countText),
+              el('span', { className: 'admin-kpi-label' }, 'downloads')
+            ),
+            el(
+              'span',
+              { id: 'admin-dirty-indicator', className: 'admin-dirty-label', hidden: !state.adminDirty },
+              'Unsaved changes'
+            ),
+            el('button', { type: 'button', id: 'admin-save-all-btn', className: 'btn-save-compact' }, 'Save changes')
+          )
+        ),
+        el(
+          'div',
+          { className: 'admin-body' },
+          el(
+            'aside',
+            { className: 'admin-sidebar', 'aria-label': 'Admin navigation' },
+            el(
+              'nav',
+              { className: 'admin-nav-list', role: 'tablist', 'aria-label': 'Admin sections' },
+              [
+                ['apk', 'pkg', 'APK Release'],
+                ['features', 'grid', 'Features'],
+                ['themes', 'palette', 'Themes & Media'],
+                ['settings', 'fileText', 'Site Copy & Legal'],
+              ].map(([tabId, iconName, label]) =>
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    role: 'tab',
+                    className: `admin-nav-btn ${state.adminTab === tabId ? 'is-active' : ''}`,
+                    'aria-selected': state.adminTab === tabId ? 'true' : 'false',
+                    'data-admin-tab': tabId,
+                  },
+                  createSvgIcon(iconName),
+                  el('span', null, label)
+                )
+              )
+            ),
+            el(
+              'div',
+              { className: 'admin-sidebar-footer' },
+              el(
+                'a',
+                { href: '#/', className: 'admin-utility-link' },
+                createSvgIcon('external'),
+                el('span', null, 'View live site')
+              ),
+              state.confirmReset
+                ? [
+                    el(
+                      'button',
+                      { type: 'button', id: 'confirm-reset-btn', className: 'admin-utility-link is-danger' },
+                      'Confirm reset'
+                    ),
+                    el('button', { type: 'button', id: 'cancel-reset-btn', className: 'admin-utility-link' }, 'Cancel'),
+                  ]
+                : el(
+                    'button',
+                    { type: 'button', id: 'reset-defaults-btn', className: 'admin-utility-link' },
+                    createSvgIcon('reset'),
+                    el('span', null, 'Reset defaults')
+                  ),
+              el(
+                'button',
+                { type: 'button', id: 'admin-signout-btn', className: 'admin-utility-link is-danger' },
+                createSvgIcon('signout'),
+                el('span', null, 'Sign out')
+              )
+            )
+          ),
+          el('div', { className: 'admin-main' }, activeTabNode)
+        )
+      )
+    )
+  );
 }
 
 async function persistAllAdminChanges() {
-  const apkUrl = String(state.release.apkUrl || '').trim();
-  if (apkUrl && !/^https?:\/\/.+/.test(apkUrl)) {
-    state.adminTab = 'apk';
-    showToast('error', 'APK URL must start with https:// or http://.');
+  if (!isVerifiedAdminSession()) {
+    showToast('error', GENERIC_ACCESS_DENIED_MSG);
     return;
   }
 
-  const releasePayload = {
-    apkUrl,
-    version: String(state.release.version || '').trim(),
-    sizeMB: String(state.release.sizeMB || '').trim(),
-    minAndroid: String(state.release.minAndroid || '').trim(),
-    downloadsEnabled: state.release.downloadsEnabled !== false,
-  };
+  const rawApkUrl = String(state.release.apkUrl || '').trim();
+  const safeApkUrl = rawApkUrl ? sanitizeHttpsUrl(rawApkUrl) : '';
+  if (rawApkUrl && !safeApkUrl) {
+    state.adminTab = 'apk';
+    showToast('error', 'APK URL must be a valid https:// link.');
+    return;
+  }
 
-  const sanitizedFeatures = (state.content.featuresList || []).slice(0, 12).map((f, idx) => ({
-    id: String(f.id || `feat-${idx + 1}`).slice(0, 64),
-    glyph: String(f.glyph || 'ሀ').trim().slice(0, 16) || 'ሀ',
-    title: String(f.title || 'Feature').trim().slice(0, 120) || 'Feature',
-    text: String(f.text || '').trim().slice(0, 400),
-    accent: ['green', 'gold', 'red'].includes(f.accent) ? f.accent : 'green',
-    visible: f.visible !== false,
-  }));
+  const rawHeroImg = String(state.shots.heroImage || '').trim();
+  const safeHeroImg = rawHeroImg ? sanitizeHttpsUrl(rawHeroImg) : '';
+  if (rawHeroImg && !safeHeroImg) {
+    state.adminTab = 'themes';
+    showToast('error', 'Hero preview image URL must be a valid https:// link.');
+    return;
+  }
 
-  const contentPayload = {
-    heroHeadline: String(state.content.heroHeadline || DEFAULT_CONTENT.heroHeadline).trim(),
-    heroText: String(state.content.heroText || DEFAULT_CONTENT.heroText).trim(),
-    installHeadline: String(state.content.installHeadline || DEFAULT_CONTENT.installHeadline).trim(),
-    installText: String(state.content.installText || DEFAULT_CONTENT.installText).trim(),
-    featuresList: sanitizedFeatures,
-    aboutText: String(state.content.aboutText || DEFAULT_CONTENT.aboutText).trim(),
-    contactEmail: String(state.content.contactEmail || DEFAULT_CONTENT.contactEmail).trim(),
-    privacyText: String(state.content.privacyText || DEFAULT_CONTENT.privacyText).trim(),
-  };
+  const themes = state.shots.themes || [];
+  for (const t of themes) {
+    const rawPreview = String(t?.previewImage || '').trim();
+    if (rawPreview && !sanitizeHttpsUrl(rawPreview)) {
+      state.adminTab = 'themes';
+      showToast('error', `Theme "${t.name || 'Custom'}" image URL must use https://.`);
+      return;
+    }
+  }
 
-  const shotsPayload = {
-    images: (state.shots.images || []).slice(0, 8),
-    themes: (state.shots.themes || []).slice(0, 8),
-    heroImage: String(state.shots.heroImage || '').trim(),
-  };
+  const releasePayload = sanitizeRelease({
+    ...state.release,
+    apkUrl: safeApkUrl,
+  });
+
+  const contentPayload = sanitizeContent(state.content);
+  const shotsPayload = sanitizeShots({
+    ...state.shots,
+    heroImage: safeHeroImg,
+  });
 
   state.release = releasePayload;
   state.content = contentPayload;
@@ -1405,7 +2283,7 @@ async function persistAllAdminChanges() {
     state.storageNote = 'Firestore live';
     showToast('success', 'Saved. Live site updated.');
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'site/all');
+    handleFirestoreError(err);
     state.isSynced = false;
     state.storageNote = 'Local cache';
     showToast('info', 'Saved locally in this browser.');
@@ -1437,7 +2315,7 @@ function formatAuthError(err, method) {
     return 'Incorrect email or password.';
   }
   if (code === 'auth/invalid-email') {
-    return 'Enter a valid administrator email address.';
+    return 'Enter a valid email address.';
   }
   if (code === 'auth/too-many-requests') {
     return 'Too many sign-in attempts. Wait a moment and try again.';
@@ -1446,7 +2324,7 @@ function formatAuthError(err, method) {
     return 'Network error. Check your connection and try again.';
   }
   if (code === 'auth/user-disabled') {
-    return 'This administrator account is disabled in Firebase.';
+    return 'This account is disabled.';
   }
   if (code === 'auth/popup-closed-by-user') {
     return 'Sign-in window was closed before completing.';
@@ -1469,10 +2347,8 @@ async function handleGoogleAdminSignIn(fromModal = false) {
     const email = cred.user?.email || '';
     if (!isAuthorizedEmail(email)) {
       await signOut(auth).catch(() => {});
-      setAuthError(
-        'Access denied. Only abyssiniakeyboard@gmail.com or natanimplus@gmail.com may sign in.',
-        fromModal
-      );
+      clearAdminSessionState();
+      setAuthError(GENERIC_ACCESS_DENIED_MSG, fromModal);
       return;
     }
     state.loginModalOpen = false;
@@ -1510,10 +2386,8 @@ async function handleGoogleAdminSignIn(fromModal = false) {
 async function handleEmailAdminSignIn(email, password, fromModal = false) {
   if (authInFlight || state.signingIn) return;
   if (!isAuthorizedEmail(email)) {
-    setAuthError(
-      'Access denied. Only abyssiniakeyboard@gmail.com or natanimplus@gmail.com may sign in.',
-      fromModal
-    );
+    clearAdminSessionState();
+    setAuthError(GENERIC_ACCESS_DENIED_MSG, fromModal);
     return;
   }
 
@@ -1527,10 +2401,8 @@ async function handleEmailAdminSignIn(email, password, fromModal = false) {
     const cred = await signInWithEmailAndPassword(auth, email, password);
     if (!isAuthorizedEmail(cred.user?.email)) {
       await signOut(auth).catch(() => {});
-      setAuthError(
-        'Access denied. Only abyssiniakeyboard@gmail.com or natanimplus@gmail.com may sign in.',
-        fromModal
-      );
+      clearAdminSessionState();
+      setAuthError(GENERIC_ACCESS_DENIED_MSG, fromModal);
       return;
     }
     state.loginModalOpen = false;
@@ -1623,13 +2495,11 @@ function attachListeners() {
     link.addEventListener('click', () => {
       state.localDownloadCount += 1;
       writeLocalCache();
-      setDoc(
-        doc(db, 'stats', 'downloads'),
-        { count: increment(1) },
-        { merge: true }
-      ).catch((error) => {
-        handleFirestoreError(error, OperationType.WRITE, 'stats/downloads');
-      });
+      setDoc(doc(db, 'stats', 'downloads'), { count: increment(1) }, { merge: true }).catch(
+        (error) => {
+          handleFirestoreError(error);
+        }
+      );
     });
   });
 
@@ -1647,7 +2517,7 @@ function attachListeners() {
       e.preventDefault();
       const subject = document.getElementById('contact-subject').value.trim();
       const body = document.getElementById('contact-body').value.trim();
-      const to = state.content.contactEmail.trim() || AUTHORIZED_ADMIN_EMAILS[0];
+      const to = sanitizeEmail(state.content.contactEmail, AUTHORIZED_ADMIN_EMAILS[0]);
       const mailtoUrl = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
       window.location.href = mailtoUrl;
     });
@@ -1674,7 +2544,9 @@ function attachListeners() {
   if (signoutBtn) {
     signoutBtn.addEventListener('click', async () => {
       clearToast();
-      await signOut(auth);
+      clearAdminSessionState();
+      await signOut(auth).catch(() => {});
+      render();
     });
   }
 
@@ -1712,6 +2584,9 @@ function attachListeners() {
     });
   });
 
+  // Gate all admin editor listeners behind a verified admin session
+  if (!isVerifiedAdminSession()) return;
+
   document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const nextTab = btn.getAttribute('data-admin-tab');
@@ -1730,7 +2605,7 @@ function attachListeners() {
     }
   };
 
-  // Live bindings for APK & Settings tabs so edits persist across tab switches
+  // Live bindings for APK & Settings tabs
   const relEnabled = document.getElementById('rel-enabled');
   if (relEnabled) {
     relEnabled.addEventListener('change', () => {
@@ -1745,14 +2620,14 @@ function attachListeners() {
     ['rel-size', 'sizeMB'],
     ['rel-android', 'minAndroid'],
   ].forEach(([id, key]) => {
-    const el = document.getElementById(id);
-    if (el) {
-      el.addEventListener('input', () => {
-        state.release[key] = el.value;
+    const inputEl = document.getElementById(id);
+    if (inputEl) {
+      inputEl.addEventListener('input', () => {
+        state.release[key] = inputEl.value;
         markDirty();
         const preview = document.getElementById('admin-apk-live-preview');
         if (preview) {
-          preview.innerHTML = renderApkLivePreviewHtml();
+          preview.replaceChildren(...renderApkLivePreviewNodes());
         }
       });
     }
@@ -1767,10 +2642,10 @@ function attachListeners() {
     ['cnt-about', 'aboutText'],
     ['cnt-privacy', 'privacyText'],
   ].forEach(([id, key]) => {
-    const el = document.getElementById(id);
-    if (el) {
-      el.addEventListener('input', () => {
-        state.content[key] = el.value;
+    const inputEl = document.getElementById(id);
+    if (inputEl) {
+      inputEl.addEventListener('input', () => {
+        state.content[key] = inputEl.value;
         markDirty();
       });
     }
@@ -1785,23 +2660,27 @@ function attachListeners() {
     });
   });
 
-  document.querySelectorAll('[data-feat-field]').forEach((el) => {
-    el.addEventListener('input', () => {
-      const idx = Number(el.getAttribute('data-idx'));
-      const field = el.getAttribute('data-feat-field');
+  document.querySelectorAll('[data-feat-field]').forEach((inputEl) => {
+    inputEl.addEventListener('input', () => {
+      const idx = Number(inputEl.getAttribute('data-idx'));
+      const field = inputEl.getAttribute('data-feat-field');
       const feat = state.content.featuresList[idx];
       if (!feat || !field) return;
-      feat[field] = el.value;
+      if (field === 'accent') {
+        feat.accent = ['green', 'gold', 'red'].includes(inputEl.value) ? inputEl.value : 'green';
+      } else if (field === 'title' || field === 'text' || field === 'glyph') {
+        feat[field] = inputEl.value;
+      }
       markDirty();
 
       if (field === 'title') {
         const titleEl = document.querySelector(`[data-feat-preview-title="${idx}"]`);
-        if (titleEl) titleEl.textContent = el.value || 'Untitled feature';
+        if (titleEl) titleEl.textContent = inputEl.value || 'Untitled feature';
       } else if (field === 'text') {
         const textEl = document.querySelector(`[data-feat-preview-text="${idx}"]`);
         if (textEl) {
           const prefix = feat.visible === false ? '[Hidden] ' : '';
-          textEl.textContent = `${prefix}${el.value || 'No description'}`;
+          textEl.textContent = `${prefix}${inputEl.value || 'No description'}`;
         }
       } else if (field === 'glyph' || field === 'accent') {
         const glyphEl = document.querySelector(`[data-feat-preview-glyph="${idx}"]`);
@@ -1898,21 +2777,6 @@ function attachListeners() {
     });
   }
 
-  const heroFileInput = document.getElementById('hero-image-file');
-  if (heroFileInput) {
-    heroFileInput.addEventListener('change', async (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      try {
-        state.shots.heroImage = await resizeImageToJpegDataUrl(file, 600);
-        state.adminDirty = true;
-        render();
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Image upload failed.');
-      }
-    });
-  }
-
   const clearHeroBtn = document.getElementById('clear-hero-image-btn');
   if (clearHeroBtn) {
     clearHeroBtn.addEventListener('click', () => {
@@ -1922,37 +2786,26 @@ function attachListeners() {
     });
   }
 
-  document.querySelectorAll('[data-theme-field]').forEach((el) => {
-    el.addEventListener('input', () => {
-      const idx = Number(el.getAttribute('data-idx'));
-      const field = el.getAttribute('data-theme-field');
+  document.querySelectorAll('[data-theme-field]').forEach((inputEl) => {
+    inputEl.addEventListener('input', () => {
+      const idx = Number(inputEl.getAttribute('data-idx'));
+      const field = inputEl.getAttribute('data-theme-field');
       const theme = state.shots.themes[idx];
       if (!theme || !field) return;
-      theme[field] = el.value;
+      if (['bgColor', 'keyBgColor', 'keyTextColor', 'accentColor'].includes(field)) {
+        theme[field] = sanitizeHexColor(inputEl.value, theme[field]);
+      } else if (['name', 'sampleText', 'previewImage'].includes(field)) {
+        theme[field] = inputEl.value;
+      }
       markDirty();
       if (field === 'name') {
         const nameEl = document.querySelector(`[data-theme-preview-name="${idx}"]`);
-        if (nameEl) nameEl.textContent = el.value || 'Theme';
+        if (nameEl) nameEl.textContent = inputEl.value || 'Theme';
       }
       const previewEl = document.querySelector(`[data-theme-preview="${idx}"]`);
       if (previewEl) {
-        previewEl.style.background = theme.bgColor;
-        previewEl.innerHTML = renderThemeMiniPreviewInner(theme);
-      }
-    });
-  });
-
-  document.querySelectorAll('[data-theme-file]').forEach((el) => {
-    el.addEventListener('change', async (e) => {
-      const idx = Number(el.getAttribute('data-theme-file'));
-      const file = e.target.files?.[0];
-      if (!file || !state.shots.themes[idx]) return;
-      try {
-        state.shots.themes[idx].previewImage = await resizeImageToJpegDataUrl(file, 500);
-        state.adminDirty = true;
-        render();
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Theme image failed.');
+        previewEl.style.background = sanitizeHexColor(theme.bgColor, '#EBF0E8');
+        previewEl.replaceChildren(...renderThemeMiniPreviewNodes(theme));
       }
     });
   });
@@ -1988,26 +2841,22 @@ function attachListeners() {
     });
   }
 
-  const shotUploadInput = document.getElementById('shot-upload-input');
-  if (shotUploadInput) {
-    shotUploadInput.addEventListener('change', async (e) => {
-      const files = Array.from(e.target.files || []);
-      if (files.length === 0) return;
-      const remaining = Math.max(0, 8 - state.shots.images.length);
-      if (remaining === 0) {
+  const addShotUrlBtn = document.getElementById('add-shot-url-btn');
+  const shotUrlInput = document.getElementById('shot-url-input');
+  if (addShotUrlBtn && shotUrlInput) {
+    addShotUrlBtn.addEventListener('click', () => {
+      if (state.shots.images.length >= 8) {
         showToast('error', 'Maximum of 8 screenshots reached.');
         return;
       }
-      try {
-        const converted = await Promise.all(
-          files.slice(0, remaining).map((f) => resizeImageToJpegDataUrl(f, 600))
-        );
-        state.shots.images = [...state.shots.images, ...converted].slice(0, 8);
-        state.adminDirty = true;
-        render();
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Could not process screenshot.');
+      const safeUrl = sanitizeHttpsUrl(shotUrlInput.value);
+      if (!safeUrl) {
+        showToast('error', 'Screenshot URL must be a valid https:// link.');
+        return;
       }
+      state.shots.images = [...state.shots.images, safeUrl].slice(0, 8);
+      state.adminDirty = true;
+      render();
     });
   }
 
@@ -2046,18 +2895,12 @@ function attachListeners() {
   const confirmResetBtn = document.getElementById('confirm-reset-btn');
   if (confirmResetBtn) {
     confirmResetBtn.addEventListener('click', async () => {
+      if (!isVerifiedAdminSession()) return;
       state.confirmReset = false;
       state.adminDirty = false;
-      state.release = { ...DEFAULT_RELEASE };
-      state.content = {
-        ...DEFAULT_CONTENT,
-        featuresList: DEFAULT_FEATURES.map((f) => ({ ...f })),
-      };
-      state.shots = {
-        images: [],
-        themes: DEFAULT_THEMES.map((t) => ({ ...t })),
-        heroImage: '',
-      };
+      state.release = sanitizeRelease(DEFAULT_RELEASE);
+      state.content = sanitizeContent(DEFAULT_CONTENT);
+      state.shots = sanitizeShots(DEFAULT_SHOTS);
       writeLocalCache();
       try {
         await Promise.all([
@@ -2069,7 +2912,7 @@ function attachListeners() {
         state.storageNote = 'Firestore live';
         showToast('success', 'Reset to defaults and synced live.');
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, 'site/reset');
+        handleFirestoreError(err);
         state.isSynced = false;
         state.storageNote = 'Local cache';
         showToast('info', 'Reset locally in this browser.');
@@ -2082,29 +2925,31 @@ function render() {
   const root = document.getElementById('app');
   if (!root) return;
 
-  let pageHtml = '';
+  let pageNodes;
   if (state.route === '/privacy') {
-    pageHtml = renderPrivacyPage();
+    pageNodes = renderPrivacyPage();
   } else if (state.route === '/about') {
-    pageHtml = renderAboutPage();
+    pageNodes = renderAboutPage();
   } else if (state.route === '/admin') {
-    pageHtml = renderAdminPage();
+    pageNodes = renderAdminPage();
   } else {
-    pageHtml = renderHomePage();
+    pageNodes = renderHomePage();
   }
 
-  root.innerHTML = `
-    ${renderHeader()}
-    <main>${pageHtml}</main>
-    ${renderFooter()}
-    ${renderLoginModal()}
-  `;
+  const children = [
+    ...renderHeader(),
+    el('main', null, pageNodes),
+    ...renderFooter(),
+  ];
+  const modalNode = renderLoginModal();
+  if (modalNode) children.push(modalNode);
 
+  root.replaceChildren(...children);
   attachListeners();
 }
 
 async function loadAdminStats() {
-  if (!state.user || !state.user.emailVerified || !isAuthorizedEmail(state.user.email)) {
+  if (!isVerifiedAdminSession()) {
     state.downloadsCount = null;
     return;
   }
@@ -2113,7 +2958,7 @@ async function loadAdminStats() {
     state.downloadsCount =
       snap.exists() && typeof snap.data().count === 'number' ? snap.data().count : 0;
   } catch (err) {
-    handleFirestoreError(err, OperationType.GET, 'stats/downloads');
+    handleFirestoreError(err);
   }
 }
 
@@ -2123,13 +2968,13 @@ function subscribePublicDocs() {
     (snap) => {
       if (state.route === '/admin' && state.adminDirty) return;
       if (snap.exists()) {
-        state.release = { ...DEFAULT_RELEASE, ...snap.data() };
+        state.release = sanitizeRelease(snap.data());
         writeLocalCache();
         render();
       }
     },
     (err) => {
-      handleFirestoreError(err, OperationType.GET, 'site/release');
+      handleFirestoreError(err);
     }
   );
 
@@ -2138,18 +2983,13 @@ function subscribePublicDocs() {
     (snap) => {
       if (state.route === '/admin' && state.adminDirty) return;
       if (snap.exists()) {
-        const data = snap.data();
-        state.content = {
-          ...DEFAULT_CONTENT,
-          ...data,
-          featuresList: normalizeFeatures(data),
-        };
+        state.content = sanitizeContent(snap.data());
         writeLocalCache();
         render();
       }
     },
     (err) => {
-      handleFirestoreError(err, OperationType.GET, 'site/content');
+      handleFirestoreError(err);
     }
   );
 
@@ -2158,18 +2998,13 @@ function subscribePublicDocs() {
     (snap) => {
       if (state.route === '/admin' && state.adminDirty) return;
       if (snap.exists()) {
-        const data = snap.data();
-        state.shots = {
-          images: Array.isArray(data.images) ? data.images : [],
-          themes: normalizeThemes(data.themes),
-          heroImage: typeof data.heroImage === 'string' ? data.heroImage : '',
-        };
+        state.shots = sanitizeShots(snap.data());
         writeLocalCache();
         render();
       }
     },
     (err) => {
-      handleFirestoreError(err, OperationType.GET, 'site/shots');
+      handleFirestoreError(err);
     }
   );
 }
@@ -2191,9 +3026,9 @@ async function handleRedirectCompletion() {
     if (result?.user) {
       if (!isAuthorizedEmail(result.user.email)) {
         await signOut(auth).catch(() => {});
+        clearAdminSessionState();
         state.loginModalOpen = true;
-        state.loginModalError =
-          'Access denied. Only abyssiniakeyboard@gmail.com or natanimplus@gmail.com may sign in.';
+        state.loginModalError = GENERIC_ACCESS_DENIED_MSG;
       } else {
         state.loginModalOpen = false;
         state.loginModalError = null;
@@ -2212,11 +3047,9 @@ async function handleRedirectCompletion() {
 onAuthStateChanged(auth, async (user) => {
   if (user && !isAuthorizedEmail(user.email)) {
     await signOut(auth).catch(() => {});
-    state.user = null;
-    state.downloadsCount = null;
+    clearAdminSessionState();
     state.authReady = true;
-    state.loginModalError =
-      'Access denied. Only abyssiniakeyboard@gmail.com or natanimplus@gmail.com may open the Admin Panel.';
+    state.loginModalError = GENERIC_ACCESS_DENIED_MSG;
     render();
     return;
   }

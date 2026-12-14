@@ -25,8 +25,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerified() && (
-        request.auth.token.email == 'abyssiniakeyboard@gmail.com'
-        || request.auth.token.email == 'natanimplus@gmail.com'
+        request.auth.token.email in ['abyssiniakeyboard@gmail.com', 'natanimplus@gmail.com']
       );
     }
 
@@ -37,12 +36,24 @@ service cloud.firestore {
         && email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
     }
 
+    function isValidHttpsUrl(url) {
+      return url is string
+        && url.size() >= 9
+        && url.size() <= 600
+        && url.matches('^https://[^\\s<>"\']+$');
+    }
+
+    function isValidHexColor(val) {
+      return val is string
+        && val.size() == 7
+        && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
     function isValidRelease(data) {
       return data.keys().hasAll(['apkUrl', 'version', 'sizeMB', 'minAndroid', 'downloadsEnabled'])
         && data.keys().hasOnly(['apkUrl', 'version', 'sizeMB', 'minAndroid', 'downloadsEnabled'])
         && data.apkUrl is string
-        && data.apkUrl.size() <= 600
-        && (data.apkUrl == '' || data.apkUrl.matches('^https?://.+'))
+        && (data.apkUrl == '' || isValidHttpsUrl(data.apkUrl))
         && data.version is string && data.version.size() <= 40
         && data.sizeMB is string && data.sizeMB.size() <= 40
         && data.minAndroid is string && data.minAndroid.size() <= 40
@@ -61,6 +72,23 @@ service cloud.firestore {
         && item.visible is bool;
     }
 
+    function isValidFeaturesList(list) {
+      return list is list
+        && list.size() <= 12
+        && (list.size() <= 0 || isValidFeatureEntry(list[0]))
+        && (list.size() <= 1 || isValidFeatureEntry(list[1]))
+        && (list.size() <= 2 || isValidFeatureEntry(list[2]))
+        && (list.size() <= 3 || isValidFeatureEntry(list[3]))
+        && (list.size() <= 4 || isValidFeatureEntry(list[4]))
+        && (list.size() <= 5 || isValidFeatureEntry(list[5]))
+        && (list.size() <= 6 || isValidFeatureEntry(list[6]))
+        && (list.size() <= 7 || isValidFeatureEntry(list[7]))
+        && (list.size() <= 8 || isValidFeatureEntry(list[8]))
+        && (list.size() <= 9 || isValidFeatureEntry(list[9]))
+        && (list.size() <= 10 || isValidFeatureEntry(list[10]))
+        && (list.size() <= 11 || isValidFeatureEntry(list[11]));
+    }
+
     function hasValidContentKeys(data) {
       return data.keys().hasAll([
         'heroHeadline', 'heroText', 'installHeadline', 'installText',
@@ -77,8 +105,7 @@ service cloud.firestore {
         && data.heroText is string && data.heroText.size() >= 1 && data.heroText.size() <= 600
         && data.installHeadline is string && data.installHeadline.size() >= 1 && data.installHeadline.size() <= 180
         && data.installText is string && data.installText.size() >= 1 && data.installText.size() <= 500
-        && data.featuresList is list && data.featuresList.size() <= 12
-        && (data.featuresList.size() == 0 || isValidFeatureEntry(data.featuresList[0]))
+        && isValidFeaturesList(data.featuresList)
         && data.aboutText is string && data.aboutText.size() >= 1 && data.aboutText.size() <= 5000
         && isValidEmail(data.contactEmail)
         && data.privacyText is string && data.privacyText.size() >= 1 && data.privacyText.size() <= 15000;
@@ -91,22 +118,47 @@ service cloud.firestore {
         && item.id is string && item.id.size() >= 1 && item.id.size() <= 64
         && item.name is string && item.name.size() >= 1 && item.name.size() <= 60
         && item.sampleText is string && item.sampleText.size() <= 120
-        && item.bgColor is string && item.bgColor.size() <= 20
-        && item.keyBgColor is string && item.keyBgColor.size() <= 20
-        && item.keyTextColor is string && item.keyTextColor.size() <= 20
-        && item.accentColor is string && item.accentColor.size() <= 20
-        && item.previewImage is string && item.previewImage.size() <= 250000;
+        && isValidHexColor(item.bgColor)
+        && isValidHexColor(item.keyBgColor)
+        && isValidHexColor(item.keyTextColor)
+        && isValidHexColor(item.accentColor)
+        && item.previewImage is string
+        && (item.previewImage == '' || isValidHttpsUrl(item.previewImage));
+    }
+
+    function isValidImagesList(list) {
+      return list is list
+        && list.size() <= 8
+        && (list.size() <= 0 || isValidHttpsUrl(list[0]))
+        && (list.size() <= 1 || isValidHttpsUrl(list[1]))
+        && (list.size() <= 2 || isValidHttpsUrl(list[2]))
+        && (list.size() <= 3 || isValidHttpsUrl(list[3]))
+        && (list.size() <= 4 || isValidHttpsUrl(list[4]))
+        && (list.size() <= 5 || isValidHttpsUrl(list[5]))
+        && (list.size() <= 6 || isValidHttpsUrl(list[6]))
+        && (list.size() <= 7 || isValidHttpsUrl(list[7]));
+    }
+
+    function isValidThemesList(list) {
+      return list is list
+        && list.size() <= 8
+        && (list.size() <= 0 || isValidThemeEntry(list[0]))
+        && (list.size() <= 1 || isValidThemeEntry(list[1]))
+        && (list.size() <= 2 || isValidThemeEntry(list[2]))
+        && (list.size() <= 3 || isValidThemeEntry(list[3]))
+        && (list.size() <= 4 || isValidThemeEntry(list[4]))
+        && (list.size() <= 5 || isValidThemeEntry(list[5]))
+        && (list.size() <= 6 || isValidThemeEntry(list[6]))
+        && (list.size() <= 7 || isValidThemeEntry(list[7]));
     }
 
     function isValidShots(data) {
       return data.keys().hasAll(['images', 'themes', 'heroImage'])
         && data.keys().hasOnly(['images', 'themes', 'heroImage'])
-        && data.images is list && data.images.size() <= 8
-        && (data.images.size() == 0 || (data.images[0] is string && data.images[0].size() <= 250000 && data.images[0].matches('^(data:image/(jpeg|png|webp);base64,|https?://).+')))
-        && data.themes is list && data.themes.size() <= 8
-        && (data.themes.size() == 0 || isValidThemeEntry(data.themes[0]))
-        && data.heroImage is string && data.heroImage.size() <= 250000
-        && (data.heroImage == '' || data.heroImage.matches('^(data:image/(jpeg|png|webp);base64,|https?://).+'));
+        && isValidImagesList(data.images)
+        && isValidThemesList(data.themes)
+        && data.heroImage is string
+        && (data.heroImage == '' || isValidHttpsUrl(data.heroImage));
     }
 
     function isValidSiteDoc(docId, data) {
@@ -127,7 +179,7 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Publicly readable site docs; admin-only writes
+    // Publicly readable landing page docs; verified admin-only writes
     match /site/{docId} {
       allow get: if isValidId(docId) && docId in ['release', 'content', 'shots'];
       allow list: if false;
@@ -136,7 +188,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Download counter: public +1 increments only, admin-only reads
+    // Download counter: public +1 increments only, verified admin-only reads
     match /stats/{statsId} {
       allow get: if isAdmin() && isValidId(statsId) && statsId == 'downloads';
       allow list: if false;

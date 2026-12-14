@@ -97,7 +97,7 @@
         },
         "heroImage": {
           "type": "string",
-          "maxLength": 250000
+          "maxLength": 600
         }
       },
       "required": ["images", "themes", "heroImage"]
